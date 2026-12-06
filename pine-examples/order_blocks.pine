@@ -1,0 +1,34 @@
+//@version=6
+indicator("Simple order blocks", shorttitle="OB", overlay=true, max_boxes_count=80)
+
+// Written for Pine Lab. Same AGPL-3.0 licence as the rest of this repo.
+// A bullish block is the last down candle before price closes through the prior lookback high.
+// A bearish block is the last up candle before price closes through the prior lookback low.
+// This is a drawing aid, not a signal with a measured edge.
+
+look = input.int(8, "Breakout lookback", minval=3)
+keep = input.int(30, "Keep blocks for bars", minval=5)
+
+var float bullTop = na
+var float bullBot = na
+var float bearTop = na
+var float bearBot = na
+
+if close < open
+    bullTop := high
+    bullBot := low
+if close > open
+    bearTop := high
+    bearBot := low
+
+brokeUp = close > ta.highest(high, look)[1]
+brokeDn = close < ta.lowest(low, look)[1]
+
+if brokeUp and not na(bullBot)
+    box.new(bar_index[1], bullTop, bar_index + keep, bullBot, bgcolor=color.new(color.green, 82), border_color=color.new(color.green, 40))
+    bullTop := na
+    bullBot := na
+if brokeDn and not na(bearBot)
+    box.new(bar_index[1], bearTop, bar_index + keep, bearBot, bgcolor=color.new(color.red, 82), border_color=color.new(color.red, 40))
+    bearTop := na
+    bearBot := na

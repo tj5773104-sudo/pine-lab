@@ -1,0 +1,14 @@
+//@version=6
+indicator("Rolling VWAP", shorttitle="VWAP", overlay=true)
+
+// Written for Pine Lab. Same AGPL-3.0 licence as the rest of this repo.
+// A rolling typical-price VWAP, not an exchange session VWAP.
+// Hyperliquid candles do not carry a session boundary this engine can trust.
+
+len = input.int(48, "Length", minval=5)
+typical = hlc3
+num = math.sum(typical * volume, len)
+den = math.sum(volume, len)
+vw = den == 0 ? na : num / den
+plot(vw, "Rolling VWAP", color.yellow, 2)
+plot(ta.sma(close, len), "SMA", color.new(color.gray, 30), 1)

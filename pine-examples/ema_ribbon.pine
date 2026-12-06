@@ -1,0 +1,11 @@
+//@version=6
+indicator("EMA Ribbon", shorttitle="Ribbon", overlay=true)
+
+// Written for Pine Lab. Same AGPL-3.0 licence as the rest of this repo.
+// Not copied from a TradingView library.
+
+plot(ta.ema(close, 8), "EMA 8", color.aqua, 2)
+plot(ta.ema(close, 13), "EMA 13", color.teal, 1)
+plot(ta.ema(close, 21), "EMA 21", color.orange, 2)
+plot(ta.ema(close, 34), "EMA 34", color.red, 1)
+plot(ta.ema(close, 55), "EMA 55", color.purple, 2)

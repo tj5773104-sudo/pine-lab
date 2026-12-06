@@ -52,3 +52,6 @@ table.scan th,table.scan td{text-align:left;padding:6px 4px;border-bottom:1px so
 table.scan tr{cursor:pointer}
 table.scan th{color:var(--mut);font-weight:700}
 table.scan .err{color:var(--red)}
+.check{display:flex;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+.check input{min-height:0}
+#lab-eq{width:100%;height:90px;background:#0b1019;border:1px solid var(--line);border-radius:8px;display:block}

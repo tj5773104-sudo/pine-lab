@@ -1711,6 +1711,41 @@ $('lab-grid').onclick = async () => {
 };
 labControls();
 
+const GALLERY = [
+  { name: 'EMA cross', from: 'ex-ema', blurb: 'Two EMAs, arrows and a faint background.' },
+  { name: 'RSI levels', from: 'ex-rsi', blurb: 'RSI with dashed 70, 50 and 30.' },
+  { name: 'Stop pools', from: 'ex-trap', blurb: 'Trap Radar zones and TRAP arrows.' },
+  { name: '70 IQ meter', from: 'ex-iq', blurb: 'Crowd-mood columns.' },
+  { name: 'EMA ribbon', file: 'pine-examples/ema_ribbon.pine', blurb: 'Five EMAs. Written here.' },
+  { name: 'Rolling VWAP', file: 'pine-examples/rolling_vwap.pine', blurb: 'Length VWAP, not a session VWAP. Written here.' },
+  { name: 'Supertrend', file: 'pine-examples/supertrend.pine', blurb: 'ATR band and flip arrows. Written here.' },
+  { name: 'Order blocks', file: 'pine-examples/order_blocks.pine', blurb: 'Last opposite candle before a break. A drawing aid, not an edge. Written here.' },
+];
+const galleryHost = $('gallery');
+for (const item of GALLERY) {
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.textContent = item.name;
+  btn.title = item.blurb;
+  btn.addEventListener('click', async () => {
+    try {
+      const code = item.from
+        ? $(item.from).textContent
+        : await (await fetch(item.file)).text();
+      $('code').value = code;
+      $('sname').value = item.name;
+      inputSig = '';
+      state.inputOverrides = {};
+      log('Gallery: ' + item.name + '. ' + item.blurb, 'ok');
+      runScript();
+    } catch (err) {
+      log('Could not load ' + item.name + ': ' + err.message, 'err');
+    }
+  });
+  galleryHost.appendChild(btn);
+}
+
+
 let liveSocket = null;
 let liveOn = false;
 let liveBarTime = null;
