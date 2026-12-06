@@ -1,0 +1,166 @@
+//@version=6
+indicator("Trap Radar: Stop Pools", shorttitle="Trap Radar", overlay=true, max_boxes_count=200, max_lines_count=100)
+
+// =====================================================================
+// TRAP RADAR - Script 1: where the crowd's stops are parked
+// RED zones   = clusters of SHORT sellers' stops (above swing highs)
+// GREEN zones = clusters of LONG buyers' stops   (below swing lows)
+// Darker zone = more touches = more crowded = juicier to hunt
+// TRAP signal = zone swept, then price closes back inside (the flush is over)
+// Research tool only, not financial advice.
+// =====================================================================
+
+// ---- Inputs ----
+len         = input.int(5, "Swing length", minval=2, group="Pools")
+cap         = input.int(24, "Max pools on chart", minval=4, maxval=100, group="Pools")
+tolAtr      = input.float(0.25, "Equal-level tolerance (ATR)", step=0.05, group="Pools")
+bufAtr      = input.float(0.20, "Zone thickness (ATR)", step=0.05, group="Pools")
+fadeBars    = input.int(40, "Keep swept zones for (bars)", minval=1, group="Pools")
+reclaimBars = input.int(3, "Reclaim window after sweep (bars)", minval=0, group="Trap signals")
+showPD      = input.bool(true, "Show prior day / week highs & lows", group="Key levels")
+showRound   = input.bool(true, "Show nearest round numbers", group="Key levels")
+roundDiv    = input.int(10, "Round number step = magnitude / this", minval=1, group="Key levels")
+showTable   = input.bool(true, "Show sweep-risk table", group="Display")
+
+// ---- Types ----
+type Pool
+    float lvl
+    int   touches
+    bool  isHigh
+    box   bx
+    bool  swept
+    int   sweptAt
+    bool  signaled
+
+var array<Pool> pools = array.new<Pool>()
+
+atr = ta.atr(14)
+
+// ---- Helpers ----
+f_color(bool isHigh, int touches) =>
+    int t = math.max(35, 88 - touches * 14)
+    color.new(isHigh ? color.red : color.green, t)
+
+f_add(float lvl, bool isHigh) =>
+    bool merged = false
+    for p in pools
+        if p.isHigh == isHigh and not p.swept and math.abs(p.lvl - lvl) <= tolAtr * atr
+            p.touches += 1
+            p.lvl := isHigh ? math.max(p.lvl, lvl) : math.min(p.lvl, lvl)
+            float top = isHigh ? p.lvl + bufAtr * atr : p.lvl
+            float bot = isHigh ? p.lvl : p.lvl - bufAtr * atr
+            box.set_top(p.bx, top)
+            box.set_bottom(p.bx, bot)
+            box.set_bgcolor(p.bx, f_color(isHigh, p.touches))
+            merged := true
+            break
+    if not merged
+        float top = isHigh ? lvl + bufAtr * atr : lvl
+        float bot = isHigh ? lvl : lvl - bufAtr * atr
+        box b = box.new(bar_index - len, top, bar_index, bot, border_color=na, bgcolor=f_color(isHigh, 1))
+        pools.push(Pool.new(lvl, 1, isHigh, b, false, na, false))
+        if pools.size() > cap
+            box.delete(pools.get(0).bx)
+            pools.shift()
+
+// ---- Detect swing pivots (confirmed `len` bars later) ----
+ph = ta.pivothigh(high, len, len)
+pl = ta.pivotlow(low, len, len)
+if not na(ph)
+    f_add(ph, true)
+if not na(pl)
+    f_add(pl, false)
+
+// ---- Update pools every bar: extend, detect sweeps and reclaims ----
+bool trapBear = false   // highs swept then reclaimed -> shorts' stops got eaten, downside fade
+bool trapBull = false   // lows swept then reclaimed  -> longs' stops got eaten, upside fade
+
+for p in pools
+    if not p.swept
+        if p.isHigh and high > p.lvl
+            p.swept := true
+            p.sweptAt := bar_index
+            box.set_bgcolor(p.bx, color.new(color.gray, 85))
+            box.set_right(p.bx, bar_index)
+        else if not p.isHigh and low < p.lvl
+            p.swept := true
+            p.sweptAt := bar_index
+            box.set_bgcolor(p.bx, color.new(color.gray, 85))
+            box.set_right(p.bx, bar_index)
+        else
+            box.set_right(p.bx, bar_index)
+    if p.swept and not p.signaled and bar_index - p.sweptAt <= reclaimBars
+        if p.isHigh and close < p.lvl
+            trapBear := true
+            p.signaled := true
+        else if not p.isHigh and close > p.lvl
+            trapBull := true
+            p.signaled := true
+
+// ---- Clean up old swept zones ----
+if pools.size() > 0
+    for i = pools.size() - 1 to 0
+        Pool p = pools.get(i)
+        if p.swept and bar_index - p.sweptAt > fadeBars
+            box.delete(p.bx)
+            pools.remove(i)
+
+plotshape(trapBear, "Bear trap", shape.triangledown, location.abovebar, color.red, size=size.small, text="TRAP")
+plotshape(trapBull, "Bull trap", shape.triangleup, location.belowbar, color.green, size=size.small, text="TRAP")
+
+alertcondition(trapBear, "Trap Radar: highs swept + reclaimed", "Short stops got hunted and price is back below the level on {{ticker}}")
+alertcondition(trapBull, "Trap Radar: lows swept + reclaimed", "Long stops got hunted and price is back above the level on {{ticker}}")
+
+// ---- Prior day / week highs and lows (classic stop magnets) ----
+pdH = request.security(syminfo.tickerid, "D", high[1], lookahead=barmerge.lookahead_on)
+pdL = request.security(syminfo.tickerid, "D", low[1],  lookahead=barmerge.lookahead_on)
+pwH = request.security(syminfo.tickerid, "W", high[1], lookahead=barmerge.lookahead_on)
+pwL = request.security(syminfo.tickerid, "W", low[1],  lookahead=barmerge.lookahead_on)
+plot(showPD ? pdH : na, "Prior day high", color.new(color.orange, 20), 1, plot.style_linebr)
+plot(showPD ? pdL : na, "Prior day low",  color.new(color.orange, 20), 1, plot.style_linebr)
+plot(showPD ? pwH : na, "Prior week high", color.new(color.yellow, 10), 2, plot.style_linebr)
+plot(showPD ? pwL : na, "Prior week low",  color.new(color.yellow, 10), 2, plot.style_linebr)
+
+// ---- Nearest round numbers (psychological magnets) ----
+var line rUp = na
+var line rDn = na
+if showRound and barstate.islast
+    float mag  = math.pow(10, math.floor(math.log10(close)))
+    float step = mag / roundDiv
+    float up   = math.ceil(close / step) * step
+    float dn   = math.floor(close / step) * step
+    line.delete(rUp)
+    line.delete(rDn)
+    rUp := line.new(bar_index - 80, up, bar_index + 10, up, color=color.new(color.white, 50), style=line.style_dotted)
+    rDn := line.new(bar_index - 80, dn, bar_index + 10, dn, color=color.new(color.white, 50), style=line.style_dotted)
+
+// ---- Sweep-risk table: nearest unswept pool each side ----
+var table tb = table.new(position.top_right, 3, 3, bgcolor=color.new(color.black, 25), border_width=1, border_color=color.new(color.gray, 60))
+if showTable and barstate.islast
+    float upLvl = na
+    float upD   = na
+    float upSc  = na
+    float dnLvl = na
+    float dnD   = na
+    float dnSc  = na
+    for p in pools
+        if not p.swept
+            float d  = math.abs(p.lvl - close) / atr
+            float sc = math.min(100, p.touches * 20 + 40 * (1 - math.min(d / 4, 1)))
+            if p.isHigh and p.lvl > close and (na(upD) or d < upD)
+                upLvl := p.lvl
+                upD := d
+                upSc := sc
+            if not p.isHigh and p.lvl < close and (na(dnD) or d < dnD)
+                dnLvl := p.lvl
+                dnD := d
+                dnSc := sc
+    table.cell(tb, 0, 0, "Pool", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 0, "Dist (ATR)", text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 0, "Sweep score", text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 1, "Shorts' stops above", text_color=color.red, text_size=size.small)
+    table.cell(tb, 1, 1, na(upD) ? "-" : str.tostring(upD, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 1, na(upSc) ? "-" : str.tostring(upSc, "#"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 2, "Longs' stops below", text_color=color.green, text_size=size.small)
+    table.cell(tb, 1, 2, na(dnD) ? "-" : str.tostring(dnD, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 2, na(dnSc) ? "-" : str.tostring(dnSc, "#"), text_color=color.white, text_size=size.small)

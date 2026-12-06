@@ -1,0 +1,1029 @@
+const $ = (id) => document.getElementById(id);
+const LW = window.LightweightCharts;
+
+function log(message, cls) {
+  const row = document.createElement('div');
+  if (cls) row.className = cls;
+  row.textContent = new Date().toISOString().slice(11, 19) + '  ' + message;
+  $('con').prepend(row);
+}
+
+const state = {
+  data: [],
+  step: 3600,
+  sym: 'BTC',
+  iv: '1h',
+  tf: '60',
+  bundle: {},
+  bundleVia: {},
+  kind: 'demo',
+  hasRun: false,
+  indSeries: [],
+  markerHandles: [],
+  candleMarkers: null,
+  draw: { boxes: [], lines: [], labels: [], bg: [], tables: [] },
+  lastSig: '',
+  dataSeq: 0,
+  runSeq: 0,
+  pine: null,
+};
+
+const STEP_OF = { '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400 };
+const TF_OF = { '15m': '15', '1h': '60', '4h': '240', '1d': 'D' };
+const IV_OF_TF = { '15': '15m', '60': '1h', '240': '4h', D: '1d', '1D': '1d' };
+
+function stepOf(iv) { return STEP_OF[iv] || 3600; }
+function tfOf(iv) { return TF_OF[iv] || '60'; }
+
+function normTf(tf) {
+  const t = String(tf || '').trim();
+  const up = t.toUpperCase();
+  if (up === 'D' || up === '1D' || up === '1440') return 'D';
+  if (up === 'W' || up === '1W') return 'W';
+  if (up === '1H' || t === '60') return '60';
+  if (up === '4H' || t === '240') return '240';
+  if (t === '15' || up === '15M') return '15';
+  return t;
+}
+
+function tfFromStep(step) {
+  if (step >= 86400 * 6) return 'W';
+  if (step >= 86400 * 0.9) return 'D';
+  const known = Object.entries(STEP_OF).find(([, s]) => Math.abs(s - step) < 2);
+  if (known) return tfOf(known[0]);
+  return String(Math.max(1, Math.round(step / 60)));
+}
+
+function inferStep(rows) {
+  if (!rows || rows.length < 2) return 3600;
+  const diffs = [];
+  for (let i = 1; i < Math.min(rows.length, 80); i++) diffs.push(rows[i].time - rows[i - 1].time);
+  diffs.sort((a, b) => a - b);
+  return diffs[Math.floor(diffs.length / 2)] || 3600;
+}
+
+function priceFormat(price) {
+  const a = Math.abs(Number(price) || 0);
+  const precision = a >= 100 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 5 : 8;
+  return { type: 'price', precision, minMove: Number((10 ** -precision).toFixed(precision)) };
+}
+
+function cssColor(c) {
+  if (typeof c !== 'string' || !c || c === 'na' || c === 'NaN') return null;
+  const m = c.match(/^#([0-9a-fA-F]{8})$/);
+  if (!m) return c;
+  const n = m[1];
+  const r = parseInt(n.slice(0, 2), 16);
+  const g = parseInt(n.slice(2, 4), 16);
+  const b = parseInt(n.slice(4, 6), 16);
+  const a = parseInt(n.slice(6, 8), 16) / 255;
+  return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+function num(v) { return typeof v === 'number' && Number.isFinite(v); }
+
+function toPine(rows, step) {
+  return rows.map((b) => ({
+    openTime: b.time * 1000,
+    closeTime: (b.time + step) * 1000 - 1,
+    open: b.open,
+    high: b.high,
+    low: b.low,
+    close: b.close,
+    volume: b.volume || 0,
+  }));
+}
+
+function aggregateWeekly(daily) {
+  const out = [];
+  let cur = null;
+  let key = null;
+  for (const c of daily) {
+    const dt = new Date(c.time * 1000);
+    const day = (dt.getUTCDay() + 6) % 7;
+    const monday = Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()) - day * 86400000;
+    if (key !== monday) {
+      if (cur) out.push(cur);
+      key = monday;
+      cur = { time: c.time, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0 };
+    } else {
+      cur.high = Math.max(cur.high, c.high);
+      cur.low = Math.min(cur.low, c.low);
+      cur.close = c.close;
+      cur.volume += c.volume || 0;
+    }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+function makeProvider() {
+  return {
+    async getMarketData(_ticker, tf) {
+      const norm = normTf(tf);
+      if (norm === state.tf) return toPine(state.data, state.step);
+      if (norm === 'W' && state.bundle['1d']?.length) {
+        return toPine(aggregateWeekly(state.bundle['1d']), 7 * 86400);
+      }
+      const iv = IV_OF_TF[norm];
+      if (iv && state.bundle[iv]?.length) return toPine(state.bundle[iv], stepOf(iv));
+      const loaded = Object.keys(state.bundle).filter((k) => state.bundle[k]?.length);
+      throw new Error(
+        `Timeframe ${tf} is not loaded. Pine Lab does not invent other timeframes from the bars on the chart. ` +
+        (state.kind === 'csv' || state.kind === 'demo'
+          ? 'This dataset is a single timeframe. Remove request.security, or load a Hyperliquid symbol (15m, 1h, 4h, 1D, and a Monday-UTC weekly aggregate).'
+          : `Loaded extra timeframes: ${loaded.join(', ') || 'none'}. Weekly is built from 1D only.`)
+      );
+    },
+  };
+}
+
+// ---- chart ----
+const chartEl = $('chart');
+const chart = LW.createChart(chartEl, {
+  autoSize: true,
+  layout: {
+    background: { type: 'solid', color: '#0a0d13' },
+    textColor: '#a8b3c7',
+    panes: { separatorColor: '#1f2a3b' },
+  },
+  grid: { vertLines: { color: '#121925' }, horzLines: { color: '#121925' } },
+  rightPriceScale: { borderColor: '#1f2a3b' },
+  timeScale: { borderColor: '#1f2a3b', timeVisible: true, secondsVisible: false, rightOffset: 8 },
+  crosshair: { mode: 0 },
+});
+const candle = chart.addSeries(LW.CandlestickSeries, {
+  upColor: '#26a69a',
+  downColor: '#ef5350',
+  wickUpColor: '#26a69a',
+  wickDownColor: '#ef5350',
+  borderVisible: false,
+}, 0);
+
+function setSrc(text, cls) {
+  const el = $('src');
+  el.textContent = text;
+  el.className = 'chip ' + cls;
+}
+
+function applyData(rows, label, cls) {
+  state.data = rows;
+  setSrc(label, cls);
+  const fmt = priceFormat(rows.at(-1)?.close);
+  candle.applyOptions({ priceFormat: fmt });
+  candle.setData(rows.map((b) => ({ time: b.time, open: b.open, high: b.high, low: b.low, close: b.close })));
+  chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, rows.length - 180), to: rows.length + 8 });
+  state.lastSig = '';
+}
+
+function mulberry32(a) {
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function genDemo(seed, n, step) {
+  const rnd = mulberry32(seed);
+  const g = () => {
+    let u = 0, v = 0;
+    while (!u) u = rnd();
+    while (!v) v = rnd();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  };
+  const now = Math.floor(Date.now() / 1000 / step) * step;
+  let p = 60000, vol = 0.004, drift = 0;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i % 120 === 0) drift = (rnd() - 0.5) * 0.0012;
+    vol = 0.9 * vol + 0.1 * 0.004 + 0.0012 * Math.abs(g()) * 0.6;
+    const o = p;
+    let hi = o, lo = o, c = o;
+    for (let k = 0; k < 6; k++) {
+      c = c * (1 + drift / 6 + vol * g() / 2.4);
+      hi = Math.max(hi, c);
+      lo = Math.min(lo, c);
+    }
+    if (rnd() < 0.04) {
+      const s = (rnd() < 0.5 ? 1 : -1) * vol * o * (1.5 + rnd() * 2);
+      if (s > 0) hi = Math.max(hi, o + s);
+      else lo = Math.min(lo, o + s);
+    }
+    out.push({
+      time: now - (n - 1 - i) * step,
+      open: o, high: hi, low: lo, close: c,
+      volume: 1000 * (1 + Math.abs(c - o) / (o * vol) * 0.8) * Math.exp(0.35 * g()),
+    });
+    p = c;
+  }
+  return out;
+}
+
+async function fetchCandles(sym, iv) {
+  const step = stepOf(iv);
+  const now = Date.now();
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 8000);
+    const r = await fetch('https://api.hyperliquid.xyz/info', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctl.signal,
+      body: JSON.stringify({
+        type: 'candleSnapshot',
+        req: { coin: sym, interval: iv, startTime: now - 1500 * step * 1000, endTime: now },
+      }),
+    });
+    clearTimeout(timer);
+    if (r.ok) {
+      const j = await r.json();
+      const rows = (Array.isArray(j) ? j : []).map((c) => ({
+        time: Math.floor(c.t / 1000), open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v,
+      })).filter((b) => [b.open, b.high, b.low, b.close].every(Number.isFinite));
+      if (rows.length >= 80) return { rows, via: 'live' };
+    }
+  } catch { /* fall through to the snapshot */ }
+  const r = await fetch(`data/${sym}_${iv}.json`);
+  if (!r.ok) return null;
+  const j = await r.json();
+  const rows = j.map((a) => ({ time: a[0], open: a[1], high: a[2], low: a[3], close: a[4], volume: a[5] }));
+  return rows.length >= 80 ? { rows, via: 'snapshot' } : null;
+}
+
+function holdBundle() {
+  let release = () => {};
+  state.bundleReady = new Promise((resolve) => { release = resolve; });
+  return release;
+}
+
+async function loadSymbol(sym, iv) {
+  const seq = ++state.dataSeq;
+  const release = holdBundle();
+  state.sym = sym;
+  state.iv = iv;
+  state.step = stepOf(iv);
+  state.tf = tfOf(iv);
+  $('msg').textContent = 'Loading ' + sym + ' ' + iv + ' from Hyperliquid…';
+  let primary = null;
+  try {
+    primary = await fetchCandles(sym, iv);
+    if (seq !== state.dataSeq) return seq;
+    if (!primary) {
+      $('msg').textContent = 'Could not load that pair. Try Demo data or upload a CSV.';
+      return seq;
+    }
+  state.kind = primary.via === 'live' ? 'live' : 'snapshot';
+  state.bundle = { [iv]: primary.rows };
+  state.bundleVia = { [iv]: primary.via };
+  const label = primary.via === 'live'
+    ? `LIVE Hyperliquid ${sym} ${iv}`
+    : `HYPERLIQUID ${sym} ${iv} (snapshot)`;
+  $('msg').textContent = primary.via === 'live'
+    ? 'Live Hyperliquid candles loaded.'
+    : 'Showing the saved Hyperliquid snapshot. The live feed was unreachable from here.';
+  applyData(primary.rows, label, 'live');
+  const others = ['15m', '1h', '4h', '1d'].filter((x) => x !== iv);
+  const got = await Promise.all(others.map(async (x) => [x, await fetchCandles(sym, x)]));
+  if (seq !== state.dataSeq) return seq;
+  const notes = [];
+  for (const [x, pack] of got) {
+    if (!pack) continue;
+    state.bundle[x] = pack.rows;
+    state.bundleVia[x] = pack.via;
+    notes.push(x + (pack.via === 'snapshot' ? ' snapshot' : ' live'));
+  }
+  if (state.bundle['1d']) notes.push('1W aggregated from 1D, Monday UTC');
+  if (notes.length) log('Extra timeframes for request.security: ' + notes.join(', ') + '.', 'ok');
+  return seq;
+  } finally {
+    release();
+    if (seq === state.dataSeq && primary) runScript();
+  }
+}
+
+function parseCSV(txt) {
+  const lines = txt.trim().split(/\r?\n/).filter(Boolean);
+  const sp = (l) => l.split(/[,;\t]/).map((s) => s.trim().replace(/"/g, ''));
+  const head = sp(lines[0]).map((s) => s.toLowerCase());
+  let start = 1;
+  let ix = { t: 0, o: 1, h: 2, l: 3, c: 4, v: 5 };
+  if (head.some((h) => h.includes('open') || h.includes('close'))) {
+    const f = (n) => head.findIndex((h) => h.includes(n));
+    ix = {
+      t: [f('time'), f('date'), f('timestamp')].find((x) => x >= 0) ?? 0,
+      o: f('open'), h: f('high'), l: f('low'), c: f('close'), v: f('vol'),
+    };
+  } else start = 0;
+  const out = [];
+  for (let i = start; i < lines.length; i++) {
+    const c = sp(lines[i]);
+    let t = c[ix.t];
+    t = /^\d+(\.\d+)?$/.test(t) ? +t : Date.parse(t);
+    if (!Number.isFinite(t)) continue;
+    if (t > 1e12) t /= 1000;
+    const b = {
+      time: Math.floor(t),
+      open: +c[ix.o], high: +c[ix.h], low: +c[ix.l], close: +c[ix.c],
+      volume: ix.v >= 0 ? (+c[ix.v] || 0) : 0,
+    };
+    if ([b.open, b.high, b.low, b.close].every(Number.isFinite)) out.push(b);
+  }
+  out.sort((a, b) => a.time - b.time);
+  return out.filter((b, i) => i === 0 || b.time > out[i - 1].time);
+}
+
+$('csv').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    try {
+      const d = parseCSV(String(rd.result));
+      if (d.length < 30) throw new Error('only ' + d.length + ' valid rows (need at least 30)');
+      state.dataSeq++;
+      state.bundle = {};
+      state.bundleVia = {};
+      state.kind = 'csv';
+      state.step = inferStep(d);
+      state.tf = tfFromStep(state.step);
+      state.sym = f.name.replace(/\.\w+$/, '').slice(0, 24) || 'CSV';
+      $('msg').textContent = d.length + ' CSV candles loaded. Other timeframes are not available for this file.';
+      state.bundleReady = Promise.resolve();
+      applyData(d, 'CSV: ' + f.name, 'file');
+      runScript();
+    } catch (err) {
+      $('msg').textContent = 'CSV problem: ' + err.message;
+      log('CSV problem: ' + err.message, 'err');
+    }
+  };
+  rd.readAsText(f);
+});
+
+$('btnLive').onclick = () => loadSymbol($('sym').value, $('iv').value);
+$('sym').onchange = () => loadSymbol($('sym').value, $('iv').value);
+$('iv').onchange = () => loadSymbol($('sym').value, $('iv').value);
+$('btnDemo').onclick = () => {
+  state.dataSeq++;
+  state.bundle = {};
+  state.bundleVia = {};
+  state.kind = 'demo';
+  state.iv = $('iv').value;
+  state.step = stepOf(state.iv);
+  state.tf = tfOf(state.iv);
+  state.sym = $('sym').value + '-DEMO';
+  $('msg').textContent = 'Synthetic demo prices. They are not a market.';
+  state.bundleReady = Promise.resolve();
+  applyData(genDemo((Math.random() * 1e5) | 0, 1200, state.step), 'DEMO DATA (synthetic)', 'demo');
+  runScript();
+};
+
+// ---- engine ----
+let engine = null;
+const enginePromise = import('./vendor/pinets.min.browser.es.js')
+  .then((m) => {
+    engine = m;
+    $('eng').textContent = 'engine: PineTS ready';
+    $('eng').className = 'chip live';
+    log('PineTS engine loaded', 'ok');
+    return m;
+  })
+  .catch((e) => {
+    $('eng').textContent = 'engine: failed to load';
+    $('eng').className = 'chip demo';
+    log('Could not load PineTS: ' + (e && e.message ? e.message : e), 'err');
+    throw e;
+  });
+
+function linesMentioning(code, method) {
+  if (!method || !code) return [];
+  const tail = String(method).split('.').pop();
+  const hits = [];
+  code.split('\n').forEach((line, i) => {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('//')) return;
+    if (line.includes(method) || (tail && line.includes(tail + '('))) hits.push(i + 1);
+  });
+  return hits;
+}
+
+function explainError(code, err) {
+  const msg = String(err && err.message ? err.message : err);
+  const at = msg.match(/\bat (\d+):(\d+)/);
+  let line = at ? Number(at[1]) : null;
+  let col = at ? Number(at[2]) : null;
+  let extra = '';
+  if (line == null && err && err.method) {
+    const hits = linesMentioning(code, err.method);
+    if (hits.length === 1) line = hits[0];
+    else if (hits.length > 1 && hits.length <= 6) extra = ' Possible lines: ' + hits.join(', ') + '.';
+  }
+  const where = line ? ('Line ' + line + (col ? ', column ' + col : '') + ': ') : '';
+  const method = err && err.method ? (err.name || 'Error') + ' in ' + err.method + ': ' : '';
+  let text = where + method + msg + extra;
+  if (/not loaded|Invalid value of the 'timeframe'/i.test(msg)) {
+    text = where + 'request.security could not run. ' + msg;
+  }
+  return { text, line };
+}
+
+function focusLine(n) {
+  if (!n) return;
+  const ta = $('code');
+  const lines = ta.value.split('\n');
+  if (n < 1 || n > lines.length) return;
+  let pos = 0;
+  for (let i = 0; i < n - 1; i++) pos += lines[i].length + 1;
+  ta.focus();
+  ta.setSelectionRange(pos, pos + lines[n - 1].length);
+}
+
+function dedupePoints(pts) {
+  const map = new Map();
+  for (const p of pts) map.set(p.time, p);
+  return [...map.keys()].sort((a, b) => a - b).map((t) => map.get(t));
+}
+
+function clearInd() {
+  for (const h of state.markerHandles) {
+    try { h.setMarkers([]); } catch { /* series already gone */ }
+  }
+  state.markerHandles = [];
+  if (state.candleMarkers) {
+    try { state.candleMarkers.setMarkers([]); } catch { /* ignore */ }
+  }
+  for (const s of state.indSeries) {
+    try { chart.removeSeries(s); } catch { /* ignore */ }
+  }
+  state.indSeries = [];
+  state.draw = { boxes: [], lines: [], labels: [], bg: [], tables: [] };
+  renderTables();
+  state.lastSig = '';
+}
+
+function drawList(plots, base) {
+  const p = plots[base];
+  const rows = p && p.data && p.data[0] && Array.isArray(p.data[0].value) ? p.data[0].value : [];
+  return rows.filter((o) => o && !o._deleted);
+}
+
+function markerShape(shape) {
+  const sh = String(shape || '').toLowerCase();
+  if (sh.includes('down')) return 'arrowDown';
+  if (sh.includes('up') && !sh.includes('label')) return 'arrowUp';
+  if (sh.includes('square') || sh.includes('diamond')) return 'square';
+  return 'circle';
+}
+
+function markerPos(loc) {
+  const s = String(loc || 'abovebar').toLowerCase();
+  if (s.includes('below') || s === 'bottom') return 'belowBar';
+  if (s.includes('above') || s === 'top') return 'aboveBar';
+  return 'inBar';
+}
+
+function setMarkers(series, markers, bucket) {
+  if (!markers.length) return;
+  markers.sort((a, b) => a.time - b.time || String(a.text || '').localeCompare(String(b.text || '')));
+  try {
+    const handle = LW.createSeriesMarkers(series, markers);
+    bucket.push(handle);
+  } catch {
+    const byTime = new Map();
+    for (const m of markers) {
+      const prev = byTime.get(m.time);
+      if (!prev) byTime.set(m.time, { ...m });
+      else if (m.text && !String(prev.text || '').includes(m.text)) prev.text = (prev.text ? prev.text + ' ' : '') + m.text;
+    }
+    try {
+      bucket.push(LW.createSeriesMarkers(series, [...byTime.values()]));
+    } catch (err) {
+      log('Could not place markers: ' + err.message, 'warn');
+    }
+  }
+}
+
+async function runScript() {
+  const code = $('code').value;
+  if (!code.trim()) return;
+  const seq = ++state.runSeq;
+  await state.bundleReady;
+  if (seq !== state.runSeq) return;
+  let eng;
+  try { eng = await enginePromise; } catch { return; }
+  if (seq !== state.runSeq) return;
+  if (state.data.length < 30) {
+    log('Load some candles first', 'err');
+    $('chartbox').dataset.status = 'error';
+    return;
+  }
+  clearInd();
+  state.hasRun = true;
+  const t0 = performance.now();
+  const box = $('chartbox');
+  let pine = null;
+  try {
+    pine = new eng.PineTS(makeProvider(), state.sym, state.tf);
+    state.pine = pine;
+    const ind = new eng.Indicator(code);
+    let decl = 'script';
+    try { decl = ind.getDeclarationType() || 'script'; } catch { /* keep generic */ }
+    const res = await pine.run(ind);
+    if (seq !== state.runSeq) return;
+    const plots = res.plots || {};
+    const timeSet = new Map(state.data.map((b, i) => [b.time, i]));
+    const fmt = priceFormat(state.data.at(-1).close);
+    const markersByPane = new Map();
+    const seriesByPane = new Map();
+    let nPlots = 0;
+    const skipped = [];
+
+    for (const key of Object.keys(plots)) {
+      if (key.startsWith('__')) continue;
+      const p = plots[key];
+      const o = p.options || {};
+      const st = String(o.style || '');
+      const dat = Array.isArray(p.data) ? p.data : [];
+      const pane = o.overlay ? 0 : 1;
+
+      if (st === 'background') {
+        for (const d of dat) {
+          const c = cssColor((d.options && d.options.color) || o.color);
+          const i = timeSet.get(Math.floor(d.time / 1000));
+          if (d.value && c && i !== undefined) state.draw.bg.push({ i, c, pane });
+        }
+        nPlots++;
+        continue;
+      }
+      if (st === 'shape' || st === 'char') {
+        const list = markersByPane.get(pane) || [];
+        for (const d of dat) {
+          const v = d.value;
+          const on = v === true || (typeof v === 'string' && v !== '') || (num(v) && v !== 0);
+          if (!on) continue;
+          const t = Math.floor(d.time / 1000);
+          if (!timeSet.has(t)) continue;
+          const op = Object.assign({}, o, d.options || {});
+          list.push({
+            time: t,
+            position: markerPos(op.location),
+            shape: markerShape(op.shape || (st === 'char' ? 'circle' : '')),
+            color: cssColor(op.color) || '#f0b35e',
+            text: st === 'char' ? String(op.char || op.text || '') : String(op.text || ''),
+          });
+        }
+        markersByPane.set(pane, list);
+        nPlots++;
+        continue;
+      }
+      if (/^(fill|bar|candle|barcolor|table|linefill|polyline|drawing_)/.test(st) || ['fill', 'bar', 'candle', 'barcolor', 'table', 'linefill', 'polyline'].includes(st)) {
+        skipped.push((p.title || key) + ' (' + st + ')');
+        continue;
+      }
+
+      const hist = /hist|column/.test(st);
+      const stepLine = /stepline/.test(st);
+      const dots = /circle|cross/.test(st);
+      const area = /area/.test(st);
+      const base = cssColor(o.color) || (pane === 0 ? '#2962ff' : '#b388ff');
+      const pts = [];
+      for (const d of dat) {
+        const t = Math.floor(d.time / 1000);
+        if (!timeSet.has(t)) continue;
+        if (!num(d.value)) { pts.push({ time: t }); continue; }
+        const c = cssColor(d.options && d.options.color);
+        pts.push(c && c !== base ? { time: t, value: d.value, color: c } : { time: t, value: d.value });
+      }
+      const clean = dedupePoints(pts);
+      if (!clean.some((pt) => num(pt.value))) continue;
+      const common = {
+        color: base,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        title: p.title || key,
+        priceFormat: pane === 0 ? fmt : { type: 'price', precision: 2, minMove: 0.01 },
+      };
+      let s;
+      if (hist) s = chart.addSeries(LW.HistogramSeries, { ...common, base: 0 }, pane);
+      else if (area && LW.AreaSeries) s = chart.addSeries(LW.AreaSeries, { ...common, lineWidth: 2, topColor: base, bottomColor: 'rgba(41,98,255,0.05)' }, pane);
+      else if (st === 'hline') {
+        const dash = String(o.linestyle || '');
+        s = chart.addSeries(LW.LineSeries, {
+          ...common,
+          lineWidth: 1,
+          lineStyle: /dash/.test(dash) ? 2 : /dot/.test(dash) ? 1 : 0,
+          crosshairMarkerVisible: false,
+        }, pane);
+      } else {
+        s = chart.addSeries(LW.LineSeries, {
+          ...common,
+          lineWidth: Math.max(1, Math.min(4, o.linewidth | 0 || 1)),
+          lineType: stepLine ? 1 : 0,
+          lineVisible: !dots,
+          pointMarkersVisible: dots,
+          crosshairMarkerVisible: false,
+        }, pane);
+      }
+      s.setData(clean);
+      state.indSeries.push(s);
+      if (!seriesByPane.has(pane)) seriesByPane.set(pane, s);
+      nPlots++;
+    }
+
+    const overlayMarkers = markersByPane.get(0) || [];
+    if (!state.candleMarkers) state.candleMarkers = LW.createSeriesMarkers(candle, []);
+    try { state.candleMarkers.setMarkers([]); } catch { /* ignore */ }
+    setMarkers(candle, overlayMarkers, state.markerHandles);
+    for (const [pane, list] of markersByPane) {
+      if (pane === 0) continue;
+      const host = seriesByPane.get(pane);
+      if (host) setMarkers(host, list, state.markerHandles);
+      else log('Shapes for a lower pane had no series to attach to, so they were skipped.', 'warn');
+    }
+
+    state.draw.boxes = drawList(plots, '__boxes__');
+    state.draw.lines = drawList(plots, '__lines__');
+    state.draw.labels = drawList(plots, '__labels__');
+    state.draw.tables = drawList(plots, '__tables__');
+    renderTables();
+    try {
+      const panes = chart.panes();
+      if (panes.length > 1) panes[0].setStretchFactor(3);
+    } catch { /* older builds */ }
+    state.lastSig = '';
+    const ms = Math.round(performance.now() - t0);
+    log(
+      `Ran OK in ${ms} ms: ${nPlots} plot(s), ${overlayMarkers.length + [...markersByPane].filter(([p]) => p !== 0).reduce((n, [, l]) => n + l.length, 0)} marker(s), ${state.draw.boxes.length} box(es), ${state.draw.lines.length} line(s), ${state.draw.labels.length} label(s), ${state.draw.bg.length} background bar(s).`,
+      'ok'
+    );
+    if (skipped.length) log('Not drawn here: ' + skipped.join(', '), 'warn');
+    if (decl === 'strategy') {
+      log('This is a strategy(). Plots are drawn. The trade list and equity curve are not on the chart yet. Nothing was sent to an exchange.', 'warn');
+    }
+    const warnings = Array.isArray(res.warnings) ? res.warnings : [];
+    for (const w of warnings) {
+      const text = typeof w === 'string' ? w : (w && (w.message || w.text)) || JSON.stringify(w);
+      if (text) log('Engine warning: ' + text, 'warn');
+    }
+    if (nPlots + state.draw.boxes.length + state.draw.lines.length + state.draw.labels.length === 0) {
+      log('The script ran but produced nothing this viewer can draw.', 'warn');
+    }
+    box.dataset.status = 'ok';
+    box.dataset.plots = String(nPlots);
+    box.dataset.markers = String((markersByPane.get(0) || []).length + (markersByPane.get(1) || []).length);
+    box.dataset.boxes = String(state.draw.boxes.length);
+    box.dataset.lines = String(state.draw.lines.length);
+    box.dataset.backgrounds = String(state.draw.bg.length);
+    box.dataset.panes = String(chart.panes().length);
+    box.dataset.decl = decl;
+  } catch (e) {
+    if (seq !== state.runSeq) return;
+    const explained = explainError(code, e);
+    log(explained.text, 'err');
+    $('msg').textContent = explained.line ? 'Pine error on line ' + explained.line + '. See the console.' : 'Pine error. See the console.';
+    if (explained.line) focusLine(explained.line);
+    box.dataset.status = 'error';
+    box.dataset.plots = '0';
+    box.dataset.markers = '0';
+    box.dataset.boxes = '0';
+    box.dataset.lines = '0';
+    box.dataset.backgrounds = '0';
+  }
+}
+
+$('run').onclick = () => runScript();
+$('code').addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') { e.preventDefault(); runScript(); }
+  if (e.key === 'Tab') {
+    e.preventDefault();
+    const t = e.target;
+    const s = t.selectionStart;
+    t.value = t.value.slice(0, s) + '    ' + t.value.slice(t.selectionEnd);
+    t.selectionStart = t.selectionEnd = s + 4;
+  }
+});
+
+// ---- overlay ----
+const ov = $('ov');
+const octx = ov.getContext('2d');
+
+function paneGeom() {
+  let panes = [];
+  try { panes = chart.panes(); } catch { panes = []; }
+  const geom = [];
+  let y = 0;
+  for (const p of panes) {
+    const h = typeof p.getHeight === 'function' ? p.getHeight() : 0;
+    geom.push({ top: y, height: h });
+    y += h;
+  }
+  const gap = chartEl.clientHeight - y;
+  if (geom.length > 1 && gap > 0) {
+    const each = gap / (geom.length - 1);
+    for (let i = 1; i < geom.length; i++) geom[i].top += each * i;
+  }
+  if (!geom.length) geom.push({ top: 0, height: chartEl.clientHeight });
+  return geom;
+}
+
+function renderTables() {
+  const host = $('tables');
+  host.replaceChildren();
+  state.draw.tables.forEach((tb, idx) => {
+    const table = document.createElement('table');
+    const pos = String(tb.position || 'top_right');
+    table.className = 'tvtable ' + pos.replace(/[^a-z_]/g, '');
+    table.style.marginTop = (idx * 8) + 'px';
+    const cells = Array.isArray(tb.cells) ? tb.cells : [];
+    for (const row of cells) {
+      const tr = document.createElement('tr');
+      const list = Array.isArray(row) ? row : [];
+      for (const cell of list) {
+        const td = document.createElement('td');
+        td.textContent = cell && cell.text != null ? String(cell.text) : '';
+        if (cell && cell.text_color) td.style.color = cssColor(cell.text_color) || cell.text_color;
+        tr.appendChild(td);
+      }
+      table.appendChild(tr);
+    }
+    if (table.rows.length) host.appendChild(table);
+  });
+}
+
+function draw() {
+  const w = chartEl.clientWidth;
+  const h = chartEl.clientHeight;
+  const dpr = devicePixelRatio || 1;
+  if (ov.width !== Math.round(w * dpr) || ov.height !== Math.round(h * dpr)) {
+    ov.width = Math.round(w * dpr);
+    ov.height = Math.round(h * dpr);
+  }
+  octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  octx.clearRect(0, 0, w, h);
+  if (!state.data.length) return;
+  const ts = chart.timeScale();
+  let scaleW = 56;
+  try { scaleW = chart.priceScale('right').width(); } catch { /* default */ }
+  const pw = Math.max(0, w - scaleW);
+  const geom = paneGeom();
+  const pricePane = geom[0];
+  const N = state.data.length;
+  const xRaw = (i) => ts.logicalToCoordinate(i);
+  const xOf = (i) => {
+    const direct = xRaw(i);
+    if (direct !== null && direct !== undefined) return direct;
+    const x1 = xRaw(N - 1);
+    const x0 = xRaw(N - 2);
+    if (x1 == null || x0 == null) return null;
+    return x1 + (x1 - x0) * (i - (N - 1));
+  };
+  const yOf = (p) => candle.priceToCoordinate(p);
+  const barW = Math.max(1, Math.abs((xRaw(N - 1) ?? 0) - (xRaw(N - 2) ?? 0)));
+
+  octx.save();
+  octx.beginPath();
+  octx.rect(0, 0, pw, h);
+  octx.clip();
+  for (const b of state.draw.bg) {
+    const g = geom[b.pane] || pricePane;
+    const x = xOf(b.i);
+    if (x == null || !g) continue;
+    octx.fillStyle = b.c;
+    octx.fillRect(x - barW / 2, g.top, barW + 0.5, g.height);
+  }
+  octx.restore();
+
+  octx.save();
+  octx.beginPath();
+  octx.rect(0, pricePane.top, pw, pricePane.height);
+  octx.clip();
+  for (const b of state.draw.boxes) {
+    const l = idxOf(b.left, b.xloc);
+    const r = idxOf(b.right, b.xloc);
+    if (l == null || r == null || !num(b.top) || !num(b.bottom)) continue;
+    let x1 = xOf(l), x2 = xOf(r), y1 = yOf(b.top), y2 = yOf(b.bottom);
+    if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+    const ext = String(b.extend || '');
+    if (ext === 'right' || ext === 'both') x2 = pw;
+    if (ext === 'left' || ext === 'both') x1 = 0;
+    const bg = cssColor(b.bgcolor);
+    const bd = cssColor(b.border_color);
+    const left = Math.min(x1, x2);
+    const top = Math.min(y1, y2);
+    const rw = Math.abs(x2 - x1);
+    const rh = Math.max(1, Math.abs(y2 - y1));
+    if (bg) { octx.fillStyle = bg; octx.fillRect(left, top, rw, rh); }
+    if (bd) { octx.strokeStyle = bd; octx.lineWidth = b.border_width || 1; octx.strokeRect(left, top, rw, rh); }
+    if (b.text) {
+      octx.fillStyle = cssColor(b.text_color) || '#d6deeb';
+      octx.font = '11px system-ui';
+      octx.fillText(String(b.text), left + 4, top + 13);
+    }
+  }
+  for (const l of state.draw.lines) {
+    const a = idxOf(l.x1, l.xloc);
+    const c = idxOf(l.x2, l.xloc);
+    if (a == null || c == null || !num(l.y1) || !num(l.y2)) continue;
+    let x1 = xOf(a), x2 = xOf(c), y1 = yOf(l.y1), y2 = yOf(l.y2);
+    if (x1 == null || x2 == null || y1 == null || y2 == null) continue;
+    const ext = String(l.extend || '');
+    if (ext === 'right' || ext === 'both') {
+      const k = (x2 - x1) || 1;
+      y2 = y2 + ((y2 - y1) / k) * (pw - x2);
+      x2 = pw;
+    }
+    if (ext === 'left' || ext === 'both') {
+      const k = (x2 - x1) || 1;
+      y1 = y1 + ((y2 - y1) / k) * (0 - x1);
+      x1 = 0;
+    }
+    octx.strokeStyle = cssColor(l.color) || '#d6deeb';
+    octx.lineWidth = l.width || 1;
+    const style = String(l.style || '');
+    octx.setLineDash(/dash/.test(style) ? [6, 4] : /dot/.test(style) ? [2, 3] : []);
+    octx.beginPath();
+    octx.moveTo(x1, y1);
+    octx.lineTo(x2, y2);
+    octx.stroke();
+    octx.setLineDash([]);
+  }
+  for (const l of state.draw.labels) {
+    const i = idxOf(l.x, l.xloc);
+    if (i == null || i < 0 || i >= state.data.length) continue;
+    let price = l.y;
+    const yloc = String(l.yloc || '');
+    if (yloc === 'abovebar') price = state.data[i].high;
+    else if (yloc === 'belowbar') price = state.data[i].low;
+    if (!num(price)) continue;
+    const x = xOf(i);
+    const y = yOf(price);
+    if (x == null || y == null) continue;
+    const t = String(l.text || '');
+    if (!t) continue;
+    octx.font = '11px system-ui';
+    const tw = octx.measureText(t).width + 10;
+    octx.fillStyle = cssColor(l.color) || 'rgba(41,98,255,.9)';
+    octx.fillRect(x - tw / 2, y - 9, tw, 18);
+    octx.fillStyle = cssColor(l.textcolor) || '#fff';
+    octx.fillText(t, x - tw / 2 + 5, y + 4);
+  }
+  octx.restore();
+}
+
+function idxOf(v, xloc) {
+  if (!num(v)) return null;
+  const loc = String(xloc || 'bi');
+  if (loc === 'bt' || loc === 'bar_time') {
+    const t = v > 1e12 ? v / 1000 : v;
+    let lo = 0;
+    let hi = state.data.length - 1;
+    while (lo < hi) {
+      const m = (lo + hi) >> 1;
+      if (state.data[m].time < t) lo = m + 1;
+      else hi = m;
+    }
+    return lo;
+  }
+  return v;
+}
+
+function loop() {
+  if (state.data.length) {
+    const ts = chart.timeScale();
+    const N = state.data.length;
+    const geom = paneGeom();
+    const sig = [
+      chartEl.clientWidth, chartEl.clientHeight,
+      geom.map((g) => g.top + 'x' + g.height).join(','),
+      ts.logicalToCoordinate(0), ts.logicalToCoordinate(N - 1),
+      candle.priceToCoordinate(state.data[0].close),
+      candle.priceToCoordinate(state.data[N - 1].close),
+      state.draw.boxes.length, state.draw.lines.length, state.draw.bg.length,
+    ].join('|');
+    if (sig !== state.lastSig) { state.lastSig = sig; draw(); }
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---- examples, files, saved scripts ----
+const EX = {
+  ema: 'EMA cross + RSI (overlay)',
+  rsi: 'RSI with levels',
+  trap: 'Trap Radar: stop pools',
+  iq: 'Trap Radar: 70 IQ meter',
+};
+for (const k of Object.keys(EX)) {
+  const o = document.createElement('option');
+  o.value = k;
+  o.textContent = EX[k];
+  $('ex').appendChild(o);
+}
+$('ex').onchange = () => {
+  const k = $('ex').value;
+  if (!k) return;
+  const node = $('ex-' + k);
+  $('code').value = node ? node.textContent : '';
+  $('ex').value = '';
+  runScript();
+};
+$('pf').addEventListener('change', (e) => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  const rd = new FileReader();
+  rd.onload = () => {
+    $('code').value = String(rd.result);
+    $('sname').value = f.name.replace(/\.\w+$/, '');
+    log('Loaded ' + f.name, 'ok');
+    runScript();
+  };
+  rd.readAsText(f);
+});
+$('copy').onclick = async () => {
+  try {
+    await navigator.clipboard.writeText($('code').value);
+    log('Copied script to clipboard', 'ok');
+  } catch {
+    $('code').select();
+    log('Clipboard is blocked here. The script is selected so you can copy it.', 'warn');
+  }
+};
+
+function store() {
+  try { return JSON.parse(localStorage.getItem('pinelab.scripts') || '{}'); }
+  catch { return {}; }
+}
+function putStore(o) {
+  try {
+    localStorage.setItem('pinelab.scripts', JSON.stringify(o));
+    return true;
+  } catch {
+    log('Could not save in this browser. Use Copy instead.', 'warn');
+    return false;
+  }
+}
+function refreshSaved() {
+  const sel = $('saved');
+  sel.replaceChildren();
+  const first = document.createElement('option');
+  first.value = '';
+  first.textContent = 'Saved scripts...';
+  sel.appendChild(first);
+  for (const k of Object.keys(store())) {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = k;
+    sel.appendChild(opt);
+  }
+}
+$('save').onclick = () => {
+  const n = $('sname').value.trim();
+  if (!n) { log('Type a name first', 'warn'); return; }
+  const s = store();
+  s[n] = $('code').value;
+  if (putStore(s)) { log('Saved "' + n + '" in this browser only', 'ok'); refreshSaved(); }
+};
+$('saved').onchange = () => {
+  const n = $('saved').value;
+  if (!n) return;
+  const s = store();
+  if (s[n] !== undefined) {
+    $('code').value = s[n];
+    $('sname').value = n;
+    runScript();
+  }
+};
+$('del').onclick = () => {
+  const n = $('saved').value;
+  if (!n) return;
+  const s = store();
+  delete s[n];
+  putStore(s);
+  refreshSaved();
+  log('Deleted "' + n + '"');
+};
+
+async function loadMeta() {
+  try {
+    const r = await fetch('data/meta.json');
+    if (!r.ok) throw new Error('missing');
+    const j = await r.json();
+    const when = new Date(j.generatedAt);
+    const label = Number.isNaN(when.getTime())
+      ? 'snapshot time unknown'
+      : 'snapshot ' + when.toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+    $('snap').textContent = label;
+    $('snap').title = 'Candles saved in data/ were fetched from Hyperliquid at ' + (j.generatedAt || 'an unknown time');
+  } catch {
+    $('snap').textContent = 'snapshot unavailable';
+  }
+}
+
+new ResizeObserver(() => { state.lastSig = ''; }).observe(chartEl);
+$('code').value = $('ex-ema').textContent;
+refreshSaved();
+requestAnimationFrame(loop);
+state.bundleReady = Promise.resolve();
+loadMeta();
+loadSymbol('BTC', '1h');

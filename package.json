@@ -1,0 +1,15 @@
+{
+  "name": "pine-lab",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Run any Pine Script on a chart with real Hyperliquid candles. Static site, no build step.",
+  "scripts": {
+    "data": "node scripts/update-data.mjs",
+    "serve": "npx --yes serve . -l 5173"
+  },
+  "license": "AGPL-3.0-or-later",
+  "devDependencies": {
+    "playwright-core": "^1.49.1"
+  }
+}

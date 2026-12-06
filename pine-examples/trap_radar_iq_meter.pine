@@ -1,0 +1,62 @@
+//@version=6
+indicator("Trap Radar: 70 IQ Meter", shorttitle="70 IQ Meter", overlay=false)
+
+// =====================================================================
+// TRAP RADAR - Script 2: the 70 IQ crowd mood bar
+// Score runs -100 to +100
+//   +  RED   = crowd is euphoric and chasing longs (late buyers, stops stacking below)
+//   -  GREEN = crowd is panicking and selling/shorting (late sellers, stops stacking above)
+// Blends RSI, stretch from the 20 EMA, candle streaks and volume spikes.
+// Markers show the classic beginner entries: volume breakout chases.
+// Research tool only, not financial advice.
+// =====================================================================
+
+rsiLen   = input.int(14, "RSI length", minval=2)
+emaLen   = input.int(20, "EMA length", minval=2)
+breakLen = input.int(20, "Breakout lookback", minval=5)
+extreme  = input.float(60, "Extreme threshold", minval=20, maxval=95)
+smooth   = input.int(3, "Smoothing", minval=1)
+
+f_clamp(float x, float lo, float hi) => math.max(lo, math.min(hi, x))
+
+atr = ta.atr(14)
+
+rsiN  = (ta.rsi(close, rsiLen) - 50) / 50
+distN = f_clamp((close - ta.ema(close, emaLen)) / atr / 3, -1, 1)
+
+var int run = 0
+run := close > open ? (run > 0 ? run + 1 : 1) : close < open ? (run < 0 ? run - 1 : -1) : 0
+runN = f_clamp(run / 5.0, -1, 1)
+
+volSd = ta.stdev(volume, 50)
+volZ  = volSd > 0 ? (volume - ta.sma(volume, 50)) / volSd : 0.0
+volN  = f_clamp(volZ / 3, 0, 1) * (close > open ? 1 : close < open ? -1 : 0)
+
+rawScore = 100 * (0.30 * rsiN + 0.30 * distN + 0.20 * runN + 0.20 * volN)
+score    = ta.ema(rawScore, smooth)
+
+colr = score >= 0 ? color.red : color.green
+trans = int(f_clamp(80 - math.abs(score) * 0.6, 15, 85))
+plot(score, "Crowd score", color.new(colr, trans), style=plot.style_columns)
+hline(extreme,  "Euphoria line", color.new(color.red, 50),   hline.style_dashed)
+hline(-extreme, "Panic line",    color.new(color.green, 50), hline.style_dashed)
+hline(0, "Zero", color.new(color.gray, 70))
+
+bgcolor(score > extreme ? color.new(color.red, 90) : score < -extreme ? color.new(color.green, 90) : na)
+
+// ---- Beginner entry markers: breakout chase on volume ----
+hh = ta.highest(high, breakLen)[1]
+ll = ta.lowest(low, breakLen)[1]
+fomoLong  = close > hh and volZ > 1
+fomoShort = close < ll and volZ > 1
+plotshape(fomoLong,  "Crowd chases breakout long",  shape.circle, location.top,    color.red,   size=size.tiny)
+plotshape(fomoShort, "Crowd chases breakdown short", shape.circle, location.bottom, color.green, size=size.tiny)
+
+// ---- Mood readout ----
+mood = score > extreme ? "EUPHORIC - crowd long, their stops sit below" : score < -extreme ? "PANIC - crowd short, their stops sit above" : score > 25 ? "Leaning greedy" : score < -25 ? "Leaning scared" : "Neutral"
+var table tb = table.new(position.top_right, 1, 1, bgcolor=color.new(color.black, 25), border_width=1, border_color=color.new(color.gray, 60))
+if barstate.islast
+    table.cell(tb, 0, 0, "Crowd: " + mood + " (" + str.tostring(score, "#") + ")", text_color=color.white, text_size=size.small)
+
+alertcondition(ta.crossover(score, extreme),   "Crowd euphoric", "Crowd mood just hit euphoria on {{ticker}}")
+alertcondition(ta.crossunder(score, -extreme), "Crowd panicking", "Crowd mood just hit panic on {{ticker}}")
