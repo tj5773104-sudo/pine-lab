@@ -1,0 +1,386 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pine Lab — run Pine Script on Hyperliquid charts</title>
+<meta name="description" content="Run Pine Script v5 and v6 indicators in the browser on real Hyperliquid candles. Includes Trap Radar stop pools and the 70 IQ crowd meter. Not affiliated with TradingView.">
+<meta name="theme-color" content="#0a0d13">
+<link rel="icon" href="/favicon.ico" sizes="32x32">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:title" content="Pine Lab — Pine Script on Hyperliquid">
+<meta property="og:description" content="A browser runner for Pine Script on real Hyperliquid candles, with Trap Radar stop pools and a crowd-mood meter.">
+<meta property="og:type" content="website">
+<meta property="og:image" content="og.png">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Pine Lab — Pine Script on Hyperliquid">
+<meta name="twitter:description" content="Run Pine Script in the browser on real Hyperliquid candles.">
+<meta name="twitter:image" content="og.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#code">Skip to the Pine editor</a>
+<header>
+  <h1 class="logo">PINE<b>LAB</b></h1>
+  <span class="chip demo" id="src">LOADING</span>
+  <span class="chip" id="eng">engine: loading...</span>
+  <span class="chip" id="snap">snapshot …</span>
+</header>
+<div class="bar">
+  <label class="sr" for="sym">Symbol</label>
+  <select id="sym">
+    <option>BTC</option><option>ETH</option><option>SOL</option><option>HYPE</option><option>XRP</option><option>DOGE</option>
+  </select>
+  <label class="sr" for="iv">Timeframe</label>
+  <select id="iv">
+    <option>15m</option><option selected>1h</option><option>4h</option><option>1d</option>
+  </select>
+  <button id="btnLive" type="button">Load Hyperliquid</button>
+  <label class="file">Upload CSV<input type="file" id="csv" accept=".csv,.txt,text/csv"></label>
+  <button id="btnDemo" type="button">Demo data</button>
+</div>
+<div id="msg" role="status">Loading candles…</div>
+<main class="wrap">
+  <div>
+    <div class="chartbox" id="chartbox">
+      <div id="chart" role="img" aria-label="Candlestick chart with indicator plots"></div>
+      <canvas id="ov" aria-hidden="true"></canvas>
+      <div id="tables"></div>
+    </div>
+    <p class="note">PineTS draws plots, shapes, backgrounds, boxes, lines and a plain readout of tables. It is not TradingView. A script that calls <code>request.security</code> on a timeframe that is not loaded stops with an error instead of inventing bars. Background colours use the engine's alpha, so tints are often faint. Demo data is synthetic. Nothing on this page sends an order. A webhook you save is the only request that leaves the browser, and only when a live alert fires.</p>
+  </div>
+  <div id="side">
+    <section class="card" aria-labelledby="ed-h">
+      <h2 id="ed-h">Pine editor</h2>
+      <div class="tools">
+        <button class="p" id="run" type="button">Run</button>
+        <label class="file">Upload .pine<input type="file" id="pf" accept=".pine,.txt,text/plain"></label>
+        <label class="sr" for="ex">Examples</label>
+        <select id="ex"><option value="">Examples...</option></select>
+        <button id="copy" type="button">Copy</button>
+        <button id="share" type="button">Copy share link</button>
+      </div>
+      <label class="sr" for="code">Pine Script source</label>
+      <textarea id="code" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="save-note"></textarea>
+      <div class="tools" style="margin-top:8px">
+        <label class="sr" for="sname">Name to save as</label>
+        <input type="text" id="sname" placeholder="Name to save as" style="flex:1;min-width:110px">
+        <button id="save" type="button">Save</button>
+        <label class="sr" for="saved">Saved scripts</label>
+        <select id="saved"><option value="">Saved scripts...</option></select>
+        <button id="del" type="button">Delete</button>
+      </div>
+      <p class="note" id="save-note">Ctrl or Cmd+Enter runs. Saved scripts live in this browser only and may be lost if storage is cleared, so Copy anything you want to keep.</p>
+    </section>
+    <section class="card" id="inputs-card" hidden aria-labelledby="in-h">
+      <h2 id="in-h">Inputs</h2>
+      <p class="note">Read from this script's input calls. Changing a value runs it again. The numbers in the code stay as the defaults.</p>
+      <div id="inputs"></div>
+    </section>
+    <section class="card" aria-labelledby="con-h">
+      <h2 id="con-h">Console</h2>
+      <div id="con" role="log" aria-live="polite" aria-relevant="additions"></div>
+    </section>
+    <section class="card" id="scan-card" aria-labelledby="scan-h">
+      <h2 id="scan-h">Scanner</h2>
+      <p class="note">Runs the current script on BTC, ETH, SOL, HYPE, XRP and DOGE in a background worker, on the timeframe selected above. A hit is a plotshape, plotchar or TRAP in the last N bars. Tap a row to open that coin.</p>
+      <div class="tools">
+        <label>Last <input id="scan-n" type="number" min="1" max="200" value="20" style="width:72px"> bars</label>
+        <button id="scan" type="button">Scan six coins</button>
+      </div>
+      <div id="scan-out"></div>
+    </section>
+    <section class="card" id="crowd-card" aria-labelledby="crowd-h">
+      <h2 id="crowd-h">Crowd data</h2>
+      <p id="crowd-read" class="note">Hyperliquid funding and open interest load with the symbol.</p>
+      <p class="note">Score definition, when "Blend funding" is on and the script plots "Crowd score": adjusted = clamp(Pine score + 25 × clamp(funding z-score, −1, 1), −100, 100). The z-score is the funding rate versus the previous 100 Hyperliquid funding prints. Latest open interest is shown and is not in the historical score, because the public info API has no open-interest history.</p>
+      <label class="check"><input id="show-fund" type="checkbox"> Funding history</label>
+      <label class="check"><input id="show-book" type="checkbox"> Order-book depth strip</label>
+      <label class="check"><input id="blend-fund" type="checkbox"> Blend funding into the 70 IQ score</label>
+    </section>
+    <section class="card" id="strat-card" hidden aria-labelledby="strat-h">
+      <h2 id="strat-h">Strategy tester</h2>
+      <p id="strat-warn" class="note"></p>
+      <div id="strat-stats"></div>
+    </section>
+    <section class="card" id="lab-card" aria-labelledby="lab-h">
+      <h2 id="lab-h">Trap Radar Lab</h2>
+      <p class="note" id="lab-blunt">Research tool. The sweep-and-reclaim and fade rules were reimplemented in JavaScript from the Trap Radar Pine scripts, because the earlier analyze() and backtest() code was not in this project. No fees. One position at a time. If a bar hits the stop and the target, the stop is used. This is not a proven edge.</p>
+      <p class="note" id="lab-summary">Run the grid to see this snapshot. A first pass on the saved candles, with the default settings, did not show a consistent edge.</p>
+      <div class="tools" id="lab-settings"></div>
+      <div class="tools">
+        <button id="lab-one" type="button">Backtest this chart</button>
+        <button id="lab-grid" type="button">Grid: 6 coins × 4 timeframes</button>
+      </div>
+      <canvas id="lab-eq" width="360" height="90" aria-label="Equity curves for this chart"></canvas>
+      <p class="note" id="lab-one-out"></p>
+      <div id="lab-grid-out"></div>
+    </section>
+    <section class="card" id="live-card" aria-labelledby="live-h">
+      <h2 id="live-h">Live</h2>
+      <div class="tools">
+        <button id="live-btn" type="button">Live candles</button>
+      </div>
+      <p class="note">Hyperliquid's candle websocket updates the last bar. The script runs again when that candle closes. A TRAP or any other plotshape on the close can post to a webhook.</p>
+      <label class="inrow" for="hook"><span>Alert webhook</span></label>
+      <input id="hook" type="url" placeholder="https://discord.com/api/webhooks/…" autocomplete="off" style="width:100%;margin-bottom:8px">
+      <button id="hook-save" type="button">Save webhook in this browser</button>
+      <p class="note">The URL stays in this browser's localStorage only. It is not saved in the project and it is not put in a share link. Discord URLs are sent <code>{content}</code>. Any other URL is sent <code>{text, symbol, interval}</code>.</p>
+    </section>
+    <section class="card" id="gallery-card" aria-labelledby="gal-h">
+      <h2 id="gal-h">Script gallery</h2>
+      <p class="note">These scripts were written for Pine Lab and use the same AGPL-3.0 licence as this repo. None of them are copied from a TradingView library. One tap loads the script and runs it.</p>
+      <div id="gallery" class="rowbtns"></div>
+    </section>
+    <div id="extra"></div>
+  </div>
+</main>
+<footer>
+  <p>Pine Lab is free software under the <a href="LICENSE">GNU AGPL-3.0</a> (the PineTS engine's <a href="vendor/PINETS-LICENSE-AGPL-3.0.txt">licence text</a> is included). <a href="https://github.com/tj5773104-sudo/pine-lab">Source</a>.</p>
+  <p>Charts by <a href="https://tradingview.github.io/lightweight-charts/">TradingView Lightweight Charts</a>, Apache-2.0. The logo on the chart is their attribution.</p>
+  <p>Not affiliated with TradingView. Pine Script and TradingView are trademarks of TradingView, Inc. This is a research tool, not financial advice.</p>
+</footer>
+<script type="text/plain" id="ex-ema">//@version=6
+indicator("EMA Cross + RSI", overlay=true)
+fast = ta.ema(close, 9)
+slow = ta.ema(close, 21)
+plot(fast, "Fast", color.orange, 2)
+plot(slow, "Slow", color.aqua, 2)
+plotshape(ta.crossover(fast, slow), "Buy", shape.triangleup, location.belowbar, color.green, size=size.small)
+plotshape(ta.crossunder(fast, slow), "Sell", shape.triangledown, location.abovebar, color.red, size=size.small)
+bgcolor(fast > slow ? color.new(color.green, 92) : color.new(color.red, 92))</script>
+<script type="text/plain" id="ex-rsi">//@version=6
+indicator("RSI + Bollinger", overlay=false)
+r = ta.rsi(close, 14)
+plot(r, "RSI", color.purple, 2)
+hline(70, "Overbought", color.red, hline.style_dashed)
+hline(30, "Oversold", color.green, hline.style_dashed)
+hline(50, "Mid", color.gray, hline.style_dotted)
+bgcolor(r > 70 ? color.new(color.red, 88) : r < 30 ? color.new(color.green, 88) : na)</script>
+<script type="text/plain" id="ex-trap">//@version=6
+indicator("Trap Radar: Stop Pools", shorttitle="Trap Radar", overlay=true, max_boxes_count=200, max_lines_count=100)
+
+// =====================================================================
+// TRAP RADAR - Script 1: where the crowd's stops are parked
+// RED zones   = clusters of SHORT sellers' stops (above swing highs)
+// GREEN zones = clusters of LONG buyers' stops   (below swing lows)
+// Darker zone = more touches = more crowded = juicier to hunt
+// TRAP signal = zone swept, then price closes back inside (the flush is over)
+// Research tool only, not financial advice.
+// =====================================================================
+
+// ---- Inputs ----
+len         = input.int(5, "Swing length", minval=2, group="Pools")
+cap         = input.int(24, "Max pools on chart", minval=4, maxval=100, group="Pools")
+tolAtr      = input.float(0.25, "Equal-level tolerance (ATR)", step=0.05, group="Pools")
+bufAtr      = input.float(0.20, "Zone thickness (ATR)", step=0.05, group="Pools")
+fadeBars    = input.int(40, "Keep swept zones for (bars)", minval=1, group="Pools")
+reclaimBars = input.int(3, "Reclaim window after sweep (bars)", minval=0, group="Trap signals")
+showRound   = input.bool(true, "Show nearest round numbers", group="Key levels")
+roundDiv    = input.int(10, "Round number step = magnitude / this", minval=1, group="Key levels")
+showTable   = input.bool(true, "Show sweep-risk table", group="Display")
+
+// ---- Types ----
+type Pool
+    float lvl
+    int   touches
+    bool  isHigh
+    box   bx
+    bool  swept
+    int   sweptAt
+    bool  signaled
+
+var array<Pool> pools = array.new<Pool>()
+
+atr = ta.atr(14)
+
+// ---- Helpers ----
+f_color(bool isHigh, int touches) =>
+    int t = math.max(35, 88 - touches * 14)
+    color.new(isHigh ? color.red : color.green, t)
+
+f_add(float lvl, bool isHigh) =>
+    bool merged = false
+    for p in pools
+        if p.isHigh == isHigh and not p.swept and math.abs(p.lvl - lvl) <= tolAtr * atr
+            p.touches += 1
+            p.lvl := isHigh ? math.max(p.lvl, lvl) : math.min(p.lvl, lvl)
+            float top = isHigh ? p.lvl + bufAtr * atr : p.lvl
+            float bot = isHigh ? p.lvl : p.lvl - bufAtr * atr
+            box.set_top(p.bx, top)
+            box.set_bottom(p.bx, bot)
+            box.set_bgcolor(p.bx, f_color(isHigh, p.touches))
+            merged := true
+            break
+    if not merged
+        float top = isHigh ? lvl + bufAtr * atr : lvl
+        float bot = isHigh ? lvl : lvl - bufAtr * atr
+        box b = box.new(bar_index - len, top, bar_index, bot, border_color=na, bgcolor=f_color(isHigh, 1))
+        pools.push(Pool.new(lvl, 1, isHigh, b, false, na, false))
+        if pools.size() > cap
+            box.delete(pools.get(0).bx)
+            pools.shift()
+
+// ---- Detect swing pivots (confirmed `len` bars later) ----
+ph = ta.pivothigh(high, len, len)
+pl = ta.pivotlow(low, len, len)
+if not na(ph)
+    f_add(ph, true)
+if not na(pl)
+    f_add(pl, false)
+
+// ---- Update pools every bar: extend, detect sweeps and reclaims ----
+bool trapBear = false   // highs swept then reclaimed -> shorts' stops got eaten, downside fade
+bool trapBull = false   // lows swept then reclaimed  -> longs' stops got eaten, upside fade
+
+for p in pools
+    if not p.swept
+        if p.isHigh and high > p.lvl
+            p.swept := true
+            p.sweptAt := bar_index
+            box.set_bgcolor(p.bx, color.new(color.gray, 85))
+            box.set_right(p.bx, bar_index)
+        else if not p.isHigh and low < p.lvl
+            p.swept := true
+            p.sweptAt := bar_index
+            box.set_bgcolor(p.bx, color.new(color.gray, 85))
+            box.set_right(p.bx, bar_index)
+        else
+            box.set_right(p.bx, bar_index)
+    if p.swept and not p.signaled and bar_index - p.sweptAt <= reclaimBars
+        if p.isHigh and close < p.lvl
+            trapBear := true
+            p.signaled := true
+        else if not p.isHigh and close > p.lvl
+            trapBull := true
+            p.signaled := true
+
+// ---- Clean up old swept zones ----
+if pools.size() > 0
+    for i = pools.size() - 1 to 0
+        Pool p = pools.get(i)
+        if p.swept and bar_index - p.sweptAt > fadeBars
+            box.delete(p.bx)
+            pools.remove(i)
+
+plotshape(trapBear, "Bear trap", shape.triangledown, location.abovebar, color.red, size=size.small, text="TRAP")
+plotshape(trapBull, "Bull trap", shape.triangleup, location.belowbar, color.green, size=size.small, text="TRAP")
+
+alertcondition(trapBear, "Trap Radar: highs swept + reclaimed", "Short stops got hunted and price is back below the level on {{ticker}}")
+alertcondition(trapBull, "Trap Radar: lows swept + reclaimed", "Long stops got hunted and price is back above the level on {{ticker}}")
+
+
+// ---- Nearest round numbers (psychological magnets) ----
+var line rUp = na
+var line rDn = na
+if showRound and barstate.islast
+    float mag  = math.pow(10, math.floor(math.log10(close)))
+    float step = mag / roundDiv
+    float up   = math.ceil(close / step) * step
+    float dn   = math.floor(close / step) * step
+    line.delete(rUp)
+    line.delete(rDn)
+    rUp := line.new(bar_index - 80, up, bar_index + 10, up, color=color.new(color.white, 50), style=line.style_dotted)
+    rDn := line.new(bar_index - 80, dn, bar_index + 10, dn, color=color.new(color.white, 50), style=line.style_dotted)
+
+// ---- Sweep-risk table: nearest unswept pool each side ----
+var table tb = table.new(position.top_right, 3, 3, bgcolor=color.new(color.black, 25), border_width=1, border_color=color.new(color.gray, 60))
+if showTable and barstate.islast
+    float upLvl = na
+    float upD   = na
+    float upSc  = na
+    float dnLvl = na
+    float dnD   = na
+    float dnSc  = na
+    for p in pools
+        if not p.swept
+            float d  = math.abs(p.lvl - close) / atr
+            float sc = math.min(100, p.touches * 20 + 40 * (1 - math.min(d / 4, 1)))
+            if p.isHigh and p.lvl > close and (na(upD) or d < upD)
+                upLvl := p.lvl
+                upD := d
+                upSc := sc
+            if not p.isHigh and p.lvl < close and (na(dnD) or d < dnD)
+                dnLvl := p.lvl
+                dnD := d
+                dnSc := sc
+    table.cell(tb, 0, 0, "Pool", text_color=color.white, text_size=size.small)
+    table.cell(tb, 1, 0, "Dist (ATR)", text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 0, "Sweep score", text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 1, "Shorts' stops above", text_color=color.red, text_size=size.small)
+    table.cell(tb, 1, 1, na(upD) ? "-" : str.tostring(upD, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 1, na(upSc) ? "-" : str.tostring(upSc, "#"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 0, 2, "Longs' stops below", text_color=color.green, text_size=size.small)
+    table.cell(tb, 1, 2, na(dnD) ? "-" : str.tostring(dnD, "#.0"), text_color=color.white, text_size=size.small)
+    table.cell(tb, 2, 2, na(dnSc) ? "-" : str.tostring(dnSc, "#"), text_color=color.white, text_size=size.small)
+</script>
+<script type="text/plain" id="ex-iq">//@version=6
+indicator("Trap Radar: 70 IQ Meter", shorttitle="70 IQ Meter", overlay=false)
+
+// =====================================================================
+// TRAP RADAR - Script 2: the 70 IQ crowd mood bar
+// Score runs -100 to +100
+//   +  RED   = crowd is euphoric and chasing longs (late buyers, stops stacking below)
+//   -  GREEN = crowd is panicking and selling/shorting (late sellers, stops stacking above)
+// Blends RSI, stretch from the 20 EMA, candle streaks and volume spikes.
+// Markers show the classic beginner entries: volume breakout chases.
+// Research tool only, not financial advice.
+// =====================================================================
+
+rsiLen   = input.int(14, "RSI length", minval=2)
+emaLen   = input.int(20, "EMA length", minval=2)
+breakLen = input.int(20, "Breakout lookback", minval=5)
+extreme  = input.float(60, "Extreme threshold", minval=20, maxval=95)
+smooth   = input.int(3, "Smoothing", minval=1)
+
+f_clamp(float x, float lo, float hi) => math.max(lo, math.min(hi, x))
+
+atr = ta.atr(14)
+
+rsiN  = (ta.rsi(close, rsiLen) - 50) / 50
+distN = f_clamp((close - ta.ema(close, emaLen)) / atr / 3, -1, 1)
+
+var int run = 0
+run := close > open ? (run > 0 ? run + 1 : 1) : close < open ? (run < 0 ? run - 1 : -1) : 0
+runN = f_clamp(run / 5.0, -1, 1)
+
+volSd = ta.stdev(volume, 50)
+volZ  = volSd > 0 ? (volume - ta.sma(volume, 50)) / volSd : 0.0
+volN  = f_clamp(volZ / 3, 0, 1) * (close > open ? 1 : close < open ? -1 : 0)
+
+rawScore = 100 * (0.30 * rsiN + 0.30 * distN + 0.20 * runN + 0.20 * volN)
+score    = ta.ema(rawScore, smooth)
+
+colr = score >= 0 ? color.red : color.green
+trans = int(f_clamp(80 - math.abs(score) * 0.6, 15, 85))
+plot(score, "Crowd score", color.new(colr, trans), style=plot.style_columns)
+hline(extreme,  "Euphoria line", color.new(color.red, 50),   hline.style_dashed)
+hline(-extreme, "Panic line",    color.new(color.green, 50), hline.style_dashed)
+hline(0, "Zero", color.new(color.gray, 70))
+
+bgcolor(score > extreme ? color.new(color.red, 90) : score < -extreme ? color.new(color.green, 90) : na)
+
+// ---- Beginner entry markers: breakout chase on volume ----
+hh = ta.highest(high, breakLen)[1]
+ll = ta.lowest(low, breakLen)[1]
+fomoLong  = close > hh and volZ > 1
+fomoShort = close < ll and volZ > 1
+plotshape(fomoLong,  "Crowd chases breakout long",  shape.circle, location.top,    color.red,   size=size.tiny)
+plotshape(fomoShort, "Crowd chases breakdown short", shape.circle, location.bottom, color.green, size=size.tiny)
+
+// ---- Mood readout ----
+mood = score > extreme ? "EUPHORIC - crowd long, their stops sit below" : score < -extreme ? "PANIC - crowd short, their stops sit above" : score > 25 ? "Leaning greedy" : score < -25 ? "Leaning scared" : "Neutral"
+var table tb = table.new(position.top_right, 1, 1, bgcolor=color.new(color.black, 25), border_width=1, border_color=color.new(color.gray, 60))
+if barstate.islast
+    table.cell(tb, 0, 0, "Crowd: " + mood + " (" + str.tostring(score, "#") + ")", text_color=color.white, text_size=size.small)
+
+alertcondition(ta.crossover(score, extreme),   "Crowd euphoric", "Crowd mood just hit euphoria on {{ticker}}")
+alertcondition(ta.crossunder(score, -extreme), "Crowd panicking", "Crowd mood just hit panic on {{ticker}}")
+</script>
+
+
+<script src="./vendor/lightweight-charts.standalone.production.js"></script>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

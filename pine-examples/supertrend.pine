@@ -1,0 +1,22 @@
+//@version=6
+indicator("Supertrend", shorttitle="ST", overlay=true)
+
+// Written for Pine Lab. Same AGPL-3.0 licence as the rest of this repo.
+// Classic ATR band that ratchets and flips when close crosses the opposite band.
+
+len = input.int(10, "ATR length", minval=1)
+mult = input.float(3.0, "ATR multiple", minval=0.1, step=0.1)
+
+a = ta.atr(len)
+up = hl2 - mult * a
+dn = hl2 + mult * a
+up := nz(up[1]) != 0 and close[1] > nz(up[1]) ? math.max(up, nz(up[1])) : up
+dn := nz(dn[1]) != 0 and close[1] < nz(dn[1]) ? math.min(dn, nz(dn[1])) : dn
+
+var int dir = 1
+dir := nz(dir[1], 1)
+dir := dir == -1 and close > nz(dn[1]) ? 1 : dir == 1 and close < nz(up[1]) ? -1 : dir
+st = dir == 1 ? up : dn
+plot(st, "Supertrend", dir == 1 ? color.green : color.red, 2)
+plotshape(ta.change(dir) < 0, "Flip short", shape.triangledown, location.abovebar, color.red, size=size.tiny)
+plotshape(ta.change(dir) > 0, "Flip long", shape.triangleup, location.belowbar, color.green, size=size.tiny)
