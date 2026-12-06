@@ -1,3 +1,5 @@
+import { backtest, gridSummary, DEFAULTS } from './traplab.js';
+
 const $ = (id) => document.getElementById(id);
 const LW = window.LightweightCharts;
 
@@ -311,6 +313,7 @@ async function loadSymbol(sym, iv) {
     if (seq === state.dataSeq && primary) {
       runScript();
       if (state.kind === 'live' || state.kind === 'snapshot') loadCrowd(sym, seq);
+      if (liveOn) startLive();
     }
   }
 }
@@ -638,6 +641,7 @@ async function runScript() {
   clearInd();
   state.hasRun = true;
   state.crowd.blended = false;
+  state.lastShapes = [];
   const t0 = performance.now();
   const box = $('chartbox');
   let pine = null;
@@ -694,6 +698,7 @@ async function runScript() {
             color: cssColor(op.color) || '#f0b35e',
             text: st === 'char' ? String(op.char || op.text || '') : String(op.text || ''),
           });
+          state.lastShapes.push({ time: t, title: String(p.title || key) });
         }
         markersByPane.set(pane, list);
         nPlots++;
@@ -1579,6 +1584,230 @@ $('scan').onclick = async () => {
     btn.disabled = false;
     $('scan-out').textContent = '';
     log('Scan could not load candles: ' + err.message, 'err');
+  }
+};
+
+const LAB_FIELDS = [
+  ['len', 'Swing', 1, 2],
+  ['reclaimBars', 'Reclaim', 1, 0],
+  ['hold', 'Hold bars', 1, 1],
+  ['stopAtr', 'Stop ATR', 0.1, 0.2],
+  ['targetAtr', 'Target ATR', 0.1, 0.2],
+  ['mood', 'Mood filter', 1, 0],
+];
+const labSettings = { ...DEFAULTS };
+function labControls() {
+  const host = $('lab-settings');
+  for (const [key, label, step] of LAB_FIELDS) {
+    const lab = document.createElement('label');
+    lab.textContent = label + ' ';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = String(step);
+    input.value = String(labSettings[key]);
+    input.style.width = '64px';
+    input.addEventListener('change', () => {
+      const n = Number(input.value);
+      if (Number.isFinite(n)) labSettings[key] = n;
+    });
+    lab.appendChild(input);
+    host.appendChild(lab);
+  }
+}
+function paintEquity(plain, mood) {
+  const canvas = $('lab-eq');
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width;
+  const h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  const draw = (curve, color) => {
+    if (!curve || curve.length < 2) return;
+    const min = Math.min(...curve);
+    const max = Math.max(...curve);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    curve.forEach((v, i) => {
+      const x = 4 + (i / (curve.length - 1)) * (w - 8);
+      const y = h - 6 - ((v - min) / ((max - min) || 1)) * (h - 12);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.stroke();
+  };
+  draw(plain, '#ef5350');
+  draw(mood, '#7cf0c0');
+}
+function fmtPct(v) {
+  if (!Number.isFinite(v)) return '—';
+  return (v * 100).toFixed(1) + '%';
+}
+function fmtStat(s) {
+  if (!s) return '—';
+  return fmtPct(s.ret) + ' · ' + s.trades + ' trades · win ' + Math.round(s.winRate * 100) + '% · PF ' + (Number.isFinite(s.profitFactor) ? s.profitFactor.toFixed(2) : '∞') + ' · avg R ' + s.avgR.toFixed(2);
+}
+$('lab-one').onclick = () => {
+  if (state.data.length < 30) { log('Load candles before the lab.', 'warn'); return; }
+  const plain = backtest(state.data, { ...labSettings, useMood: false });
+  const mood = backtest(state.data, { ...labSettings, useMood: true });
+  paintEquity(plain.curve, mood.curve);
+  $('lab-one-out').textContent = state.sym + ' ' + state.iv + '. No filter: ' + fmtStat(plain.stats) + '. Crowd-mood filter (only fade when the 70 IQ port is past the threshold): ' + fmtStat(mood.stats) + '. Red curve is unfiltered, mint is filtered.';
+};
+$('lab-grid').onclick = async () => {
+  const btn = $('lab-grid');
+  btn.disabled = true;
+  $('lab-summary').textContent = 'Running the grid on the six coins and four timeframes…';
+  const cells = [];
+  try {
+    for (const sym of ['BTC', 'ETH', 'SOL', 'HYPE', 'XRP', 'DOGE']) {
+      for (const iv of ['15m', '1h', '4h', '1d']) {
+        const pack = await fetchCandles(sym, iv);
+        if (!pack) {
+          cells.push({ sym, iv, plain: null, mood: null });
+          continue;
+        }
+        cells.push({
+          sym,
+          iv,
+          plain: backtest(pack.rows, { ...labSettings, useMood: false }).stats,
+          mood: backtest(pack.rows, { ...labSettings, useMood: true }).stats,
+        });
+        await new Promise((r) => setTimeout(r, 0));
+      }
+    }
+    const sum = gridSummary(cells.filter((c) => c.plain));
+    $('lab-summary').textContent =
+      'On the candles loaded just now, default-or-edited settings were positive on ' + sum.plainPositive + ' of ' + sum.cells +
+      ' cells without the crowd filter and ' + sum.moodPositive + ' of ' + sum.cells + ' with it. Median return ' +
+      fmtPct(sum.plainMedian) + ' without the filter and ' + fmtPct(sum.moodMedian) +
+      ' with it. A positive cell is not a consistent edge, and a negative median means the defaults do not pay on this sample.';
+    const host = $('lab-grid-out');
+    host.replaceChildren();
+    const table = document.createElement('table');
+    table.className = 'scan';
+    const head = document.createElement('tr');
+    for (const label of ['Coin', 'TF', 'No filter', 'With mood filter']) {
+      const th = document.createElement('th');
+      th.textContent = label;
+      head.appendChild(th);
+    }
+    table.appendChild(head);
+    const sorted = cells.slice().sort((a, b) => (b.plain?.ret || -999) - (a.plain?.ret || -999));
+    for (const c of sorted) {
+      const tr = document.createElement('tr');
+      const open = () => { $('sym').value = c.sym; $('iv').value = c.iv; loadSymbol(c.sym, c.iv); };
+      tr.addEventListener('click', open);
+      for (const text of [c.sym, c.iv, c.plain ? fmtPct(c.plain.ret) : '—', c.mood ? fmtPct(c.mood.ret) : '—']) {
+        const td = document.createElement('td');
+        td.textContent = text;
+        tr.appendChild(td);
+      }
+      table.appendChild(tr);
+    }
+    host.appendChild(table);
+  } finally {
+    btn.disabled = false;
+  }
+};
+labControls();
+
+let liveSocket = null;
+let liveOn = false;
+let liveBarTime = null;
+function upsertBar(bar) {
+  const data = state.data;
+  if (!data.length) return;
+  if (bar.time > data[data.length - 1].time) data.push(bar);
+  else if (bar.time === data[data.length - 1].time) data[data.length - 1] = bar;
+  else return;
+  candle.update({ time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close });
+}
+function fireAlerts(closedTime) {
+  const hits = (state.lastShapes || []).filter((s) => s.time === closedTime);
+  if (!hits.length) return;
+  const text = state.sym + ' ' + state.iv + ': ' + hits.map((h) => h.title).join(', ');
+  log('Alert on candle close: ' + text, 'warn');
+  let url = '';
+  try { url = localStorage.getItem('pinelab.webhook') || ''; } catch { url = ''; }
+  if (!url) {
+    log('No webhook is saved in this browser, so the alert stayed on the page.', 'warn');
+    return;
+  }
+  const body = /discord\.com\/api\/webhooks/i.test(url)
+    ? { content: text }
+    : { text, symbol: state.sym, interval: state.iv };
+  fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+    .then((r) => log(r.ok ? 'Webhook accepted the alert.' : 'Webhook returned HTTP ' + r.status, r.ok ? 'ok' : 'err'))
+    .catch((err) => log('Webhook failed: ' + err.message, 'err'));
+}
+function startLive() {
+  if (liveSocket) { liveSocket.close(); liveSocket = null; }
+  if (!liveOn) {
+    log('Live feed stopped.', 'ok');
+    return;
+  }
+  if (state.kind !== 'live' && state.kind !== 'snapshot') {
+    log('Live mode needs a Hyperliquid symbol. Demo data and CSV files have no websocket.', 'warn');
+    liveOn = false;
+    $('live-btn').textContent = 'Live candles';
+    return;
+  }
+  const sym = state.sym;
+  const iv = state.iv;
+  liveBarTime = state.data.length ? state.data[state.data.length - 1].time : null;
+  let socket;
+  try { socket = new WebSocket('wss://api.hyperliquid.xyz/ws'); }
+  catch (err) { log('Could not open the live feed: ' + err.message, 'err'); return; }
+  liveSocket = socket;
+  socket.onopen = () => {
+    if (socket !== liveSocket) return;
+    socket.send(JSON.stringify({ method: 'subscribe', subscription: { type: 'candle', coin: sym, interval: iv } }));
+    log('Live feed subscribed: ' + sym + ' ' + iv + '.', 'ok');
+  };
+  socket.onmessage = (ev) => {
+    if (socket !== liveSocket) return;
+    let msg;
+    try { msg = JSON.parse(ev.data); } catch { return; }
+    if (!msg || msg.channel !== 'candle' || !msg.data) return;
+    const c = msg.data;
+    if (c.s !== sym || c.i !== iv) return;
+    const time = Math.floor(c.t / 1000);
+    const bar = { time, open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v || 0 };
+    const closed = liveBarTime != null && time !== liveBarTime;
+    const closedTime = liveBarTime;
+    liveBarTime = time;
+    upsertBar(bar);
+    if (closed) runScript().then(() => fireAlerts(closedTime));
+  };
+  socket.onerror = () => log('The live websocket reported an error.', 'err');
+}
+$('live-btn').onclick = () => {
+  liveOn = !liveOn;
+  $('live-btn').textContent = liveOn ? 'Stop live' : 'Live candles';
+  $('live-btn').setAttribute('aria-pressed', liveOn ? 'true' : 'false');
+  startLive();
+};
+try {
+  const savedHook = localStorage.getItem('pinelab.webhook') || '';
+  if (savedHook) $('hook').value = savedHook;
+} catch { /* private mode */ }
+$('hook-save').onclick = () => {
+  const value = $('hook').value.trim();
+  try {
+    if (!value) {
+      localStorage.removeItem('pinelab.webhook');
+      log('Webhook removed from this browser.', 'ok');
+      return;
+    }
+    const parsed = new URL(value);
+    if (parsed.protocol !== 'https:') {
+      log('The webhook has to be an https URL.', 'err');
+      return;
+    }
+    localStorage.setItem('pinelab.webhook', value);
+    log('Webhook saved in this browser only. It is not in the project.', 'ok');
+  } catch {
+    log('Could not save that webhook URL.', 'err');
   }
 };
 

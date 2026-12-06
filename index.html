@@ -104,6 +104,30 @@
       <p id="strat-warn" class="note"></p>
       <div id="strat-stats"></div>
     </section>
+    <section class="card" id="lab-card" aria-labelledby="lab-h">
+      <h2 id="lab-h">Trap Radar Lab</h2>
+      <p class="note" id="lab-blunt">Research tool. The sweep-and-reclaim and fade rules were reimplemented in JavaScript from the Trap Radar Pine scripts, because the earlier analyze() and backtest() code was not in this project. No fees. One position at a time. If a bar hits the stop and the target, the stop is used. This is not a proven edge.</p>
+      <p class="note" id="lab-summary">Run the grid to see this snapshot. A first pass on the saved candles, with the default settings, did not show a consistent edge.</p>
+      <div class="tools" id="lab-settings"></div>
+      <div class="tools">
+        <button id="lab-one" type="button">Backtest this chart</button>
+        <button id="lab-grid" type="button">Grid: 6 coins × 4 timeframes</button>
+      </div>
+      <canvas id="lab-eq" width="360" height="90" aria-label="Equity curves for this chart"></canvas>
+      <p class="note" id="lab-one-out"></p>
+      <div id="lab-grid-out"></div>
+    </section>
+    <section class="card" id="live-card" aria-labelledby="live-h">
+      <h2 id="live-h">Live</h2>
+      <div class="tools">
+        <button id="live-btn" type="button">Live candles</button>
+      </div>
+      <p class="note">Hyperliquid's candle websocket updates the last bar. The script runs again when that candle closes. A TRAP or any other plotshape on the close can post to a webhook.</p>
+      <label class="inrow" for="hook"><span>Alert webhook</span></label>
+      <input id="hook" type="url" placeholder="https://discord.com/api/webhooks/…" autocomplete="off" style="width:100%;margin-bottom:8px">
+      <button id="hook-save" type="button">Save webhook in this browser</button>
+      <p class="note">The URL stays in this browser's localStorage only. It is not saved in the project and it is not put in a share link. Discord URLs are sent <code>{content}</code>. Any other URL is sent <code>{text, symbol, interval}</code>.</p>
+    </section>
     <div id="extra"></div>
   </div>
 </main>
