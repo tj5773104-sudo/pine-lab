@@ -18,9 +18,23 @@ Phase 1 was run in headless Chromium (Playwright, 1440×900 and 390×844) agains
 - `request.security` on 15m, 1h, 4h and 1D uses candles loaded for that symbol. Weekly is aggregated from daily candles on Monday UTC, and the console says so. A CSV or the demo series is one timeframe, and the page says that instead of inventing bars.
 - Turning on PineTS debug mode makes some valid scripts fail with `Undeclared identifier "__maxLoops"`, so debug mode stays off.
 
-## Not done yet
+## Production
 
-Production URL: not deployed in this file yet. See the latest section below after the deploy step.
+This environment has no Vercel token and no Cloudflare account, so the site was **not deployed**. The repository is ready for Vercel:
+
+1. Import `https://github.com/tj5773104-sudo/pine-lab` in the Vercel dashboard (or run `npx vercel` after `vercel login`).
+2. Framework preset: **Other**. `vercel.json` sets `"framework": null`.
+3. Build command: empty. There is no build.
+4. Output directory: the repository root (`.`).
+5. Production branch: `main`, after this pull request is merged.
+
+Live URL: **not available until that import is done.**
+
+### CORS
+
+`POST https://api.hyperliquid.xyz/info` answers with `Access-Control-Allow-Origin: *` (checked with an `Origin` header). The page calls that URL directly. A `/api/hl` proxy was not added, because it is not needed for candle, funding, meta or book requests. If a future host ever blocks it, the only request types to forward are `candleSnapshot`, `metaAndAssetCtxs`, `l2Book` and `fundingHistory`.
+
+The 4-hour refresh workflow is in `.github/workflows/refresh-data.yml`. GitHub runs the schedule only from the default branch, and only if Actions are enabled on the repository. `workflow_dispatch` can run it by hand. Each run rewrites `data/*.json` and `data/meta.json`, then pushes. The header chip shows `generatedAt` from `meta.json`.
 
 ## Run and refresh
 
