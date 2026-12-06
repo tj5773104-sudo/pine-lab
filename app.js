@@ -1021,9 +1021,83 @@ async function loadMeta() {
 }
 
 new ResizeObserver(() => { state.lastSig = ''; }).observe(chartEl);
-$('code').value = $('ex-ema').textContent;
-refreshSaved();
-requestAnimationFrame(loop);
-state.bundleReady = Promise.resolve();
-loadMeta();
-loadSymbol('BTC', '1h');
+function bytesToB64url(bytes) {
+  let s = '';
+  for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+function b64urlToBytes(text) {
+  const pad = text.length % 4 === 0 ? '' : '='.repeat(4 - (text.length % 4));
+  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/') + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+async function packShare(obj) {
+  const bytes = new TextEncoder().encode(JSON.stringify(obj));
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'));
+  const buf = new Uint8Array(await new Response(stream).arrayBuffer());
+  return bytesToB64url(buf);
+}
+async function unpackShare(text) {
+  const stream = new Blob([b64urlToBytes(text)]).stream().pipeThrough(new DecompressionStream('gzip'));
+  const json = await new Response(stream).text();
+  return JSON.parse(json);
+}
+function sharePayload() {
+  return {
+    v: 1,
+    sym: $('sym').value,
+    iv: $('iv').value,
+    code: $('code').value,
+    name: $('sname').value.trim(),
+  };
+}
+async function readShare() {
+  const hash = location.hash.startsWith('#p=') ? location.hash.slice(3) : '';
+  if (!hash) return null;
+  try {
+    const obj = await unpackShare(hash);
+    if (!obj || typeof obj.code !== 'string') return null;
+    return obj;
+  } catch (err) {
+    log('This share link could not be read: ' + err.message, 'err');
+    return null;
+  }
+}
+async function copyShareLink() {
+  try {
+    const packed = await packShare(sharePayload());
+    const url = location.origin + location.pathname + '#p=' + packed;
+    history.replaceState(null, '', '#p=' + packed);
+    try {
+      await navigator.clipboard.writeText(url);
+      log('Share link copied. Opening it restores the script, symbol and timeframe.', 'ok');
+    } catch {
+      log('Share link is in the address bar. Copy it from there.', 'warn');
+    }
+    $('msg').textContent = 'Share link is in the address bar.';
+  } catch (err) {
+    log('Could not build a share link: ' + err.message, 'err');
+  }
+}
+$('share').onclick = () => copyShareLink();
+
+async function boot() {
+  refreshSaved();
+  requestAnimationFrame(loop);
+  state.bundleReady = Promise.resolve();
+  loadMeta();
+  const shared = await readShare();
+  if (shared) {
+    $('code').value = shared.code;
+    if (shared.sym && [...$('sym').options].some((o) => o.value === shared.sym)) $('sym').value = shared.sym;
+    if (shared.iv && [...$('iv').options].some((o) => o.value === shared.iv)) $('iv').value = shared.iv;
+    if (shared.name) $('sname').value = shared.name;
+    log('Opened a shared script for ' + $('sym').value + ' ' + $('iv').value + '.', 'ok');
+  } else {
+    $('code').value = $('ex-ema').textContent;
+  }
+  loadSymbol($('sym').value, $('iv').value);
+}
+boot();
