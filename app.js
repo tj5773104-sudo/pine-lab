@@ -232,7 +232,14 @@ async function fetchCandles(sym, iv) {
   if (pack) candleCache.set(key, pack);
   return pack;
 }
-async function fetchCandlesUncached(sym, iv) {
+async function fetchSnapshotOnly(sym, iv) {
+  const r = await fetch('data/' + sym + '_' + iv + '.json');
+  if (!r.ok) return null;
+  const j = await r.json();
+  const rows = j.map((a) => ({ time: a[0], open: a[1], high: a[2], low: a[3], close: a[4], volume: a[5] }));
+  return rows.length >= 80 ? { rows, via: 'snapshot' } : null;
+}
+async function fetchLiveOnly(sym, iv) {
   const step = stepOf(iv);
   const now = Date.now();
   try {
@@ -248,19 +255,42 @@ async function fetchCandlesUncached(sym, iv) {
       }),
     });
     clearTimeout(timer);
-    if (r.ok) {
-      const j = await r.json();
-      const rows = (Array.isArray(j) ? j : []).map((c) => ({
-        time: Math.floor(c.t / 1000), open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v,
-      })).filter((b) => [b.open, b.high, b.low, b.close].every(Number.isFinite));
-      if (rows.length >= 80) return { rows, via: 'live' };
-    }
-  } catch { /* fall through to the snapshot */ }
-  const r = await fetch(`data/${sym}_${iv}.json`);
-  if (!r.ok) return null;
-  const j = await r.json();
-  const rows = j.map((a) => ({ time: a[0], open: a[1], high: a[2], low: a[3], close: a[4], volume: a[5] }));
-  return rows.length >= 80 ? { rows, via: 'snapshot' } : null;
+    if (!r.ok) return null;
+    const j = await r.json();
+    const rows = (Array.isArray(j) ? j : []).map((c) => ({
+      time: Math.floor(c.t / 1000), open: +c.o, high: +c.h, low: +c.l, close: +c.c, volume: +c.v,
+    })).filter((b) => [b.open, b.high, b.low, b.close].every(Number.isFinite));
+    return rows.length >= 80 ? { rows, via: 'live' } : null;
+  } catch {
+    return null;
+  }
+}
+async function fetchCandlesUncached(sym, iv) {
+  return (await fetchLiveOnly(sym, iv)) || (await fetchSnapshotOnly(sym, iv));
+}
+function showCandles(sym, iv, pack) {
+  state.kind = pack.via === 'live' ? 'live' : 'snapshot';
+  state.bundle[iv] = pack.rows;
+  state.bundleVia[iv] = pack.via;
+  const label = pack.via === 'live'
+    ? `LIVE Hyperliquid ${sym} ${iv}`
+    : `HYPERLIQUID ${sym} ${iv} (snapshot)`;
+  applyData(pack.rows, label, 'live');
+}
+async function prefetchExtras(sym, iv, seq) {
+  const others = ['15m', '1h', '4h', '1d'].filter((x) => x !== iv);
+  const got = await Promise.all(others.map(async (x) => [x, await fetchCandles(sym, x)]));
+  if (seq !== state.dataSeq) return;
+  const notes = [];
+  for (const [x, pack] of got) {
+    if (!pack) continue;
+    state.bundle[x] = pack.rows;
+    state.bundleVia[x] = pack.via;
+    notes.push(x + (pack.via === 'snapshot' ? ' snapshot' : ' live'));
+  }
+  if (state.bundle['1d']) notes.push('1W aggregated from 1D, Monday UTC');
+  if (notes.length) log('Extra timeframes for request.security: ' + notes.join(', ') + '.', 'ok');
+  if (seq === state.dataSeq && /request\.security\s*\(/.test($('code').value)) runScript();
 }
 
 function holdBundle() {
@@ -276,42 +306,39 @@ async function loadSymbol(sym, iv) {
   state.iv = iv;
   state.step = stepOf(iv);
   state.tf = tfOf(iv);
-  $('msg').textContent = 'Loading ' + sym + ' ' + iv + ' from Hyperliquid…';
-  let primary = null;
+  $('msg').textContent = 'Loading the saved ' + sym + ' ' + iv + ' snapshot…';
+  state.bundle = {};
+  state.bundleVia = {};
+  let showed = false;
   try {
-    primary = await fetchCandles(sym, iv);
+    const snap = await fetchSnapshotOnly(sym, iv);
     if (seq !== state.dataSeq) return seq;
-    if (!primary) {
-      $('msg').textContent = 'Could not load that pair. Try Demo data or upload a CSV.';
-      return seq;
+    if (snap) {
+      showCandles(sym, iv, snap);
+      $('msg').textContent = 'Saved snapshot on screen. Asking Hyperliquid for newer candles…';
+      showed = true;
+      release();
+      runScript();
     }
-  state.kind = primary.via === 'live' ? 'live' : 'snapshot';
-  state.bundle = { [iv]: primary.rows };
-  state.bundleVia = { [iv]: primary.via };
-  const label = primary.via === 'live'
-    ? `LIVE Hyperliquid ${sym} ${iv}`
-    : `HYPERLIQUID ${sym} ${iv} (snapshot)`;
-  $('msg').textContent = primary.via === 'live'
-    ? 'Live Hyperliquid candles loaded.'
-    : 'Showing the saved Hyperliquid snapshot. The live feed was unreachable from here.';
-  applyData(primary.rows, label, 'live');
-  const others = ['15m', '1h', '4h', '1d'].filter((x) => x !== iv);
-  const got = await Promise.all(others.map(async (x) => [x, await fetchCandles(sym, x)]));
-  if (seq !== state.dataSeq) return seq;
-  const notes = [];
-  for (const [x, pack] of got) {
-    if (!pack) continue;
-    state.bundle[x] = pack.rows;
-    state.bundleVia[x] = pack.via;
-    notes.push(x + (pack.via === 'snapshot' ? ' snapshot' : ' live'));
-  }
-  if (state.bundle['1d']) notes.push('1W aggregated from 1D, Monday UTC');
-  if (notes.length) log('Extra timeframes for request.security: ' + notes.join(', ') + '.', 'ok');
-  return seq;
+    const live = await fetchLiveOnly(sym, iv);
+    if (seq !== state.dataSeq) return seq;
+    if (live) {
+      candleCache.set(sym + '|' + iv, live);
+      showCandles(sym, iv, live);
+      $('msg').textContent = 'Live Hyperliquid candles loaded.';
+      showed = true;
+      runScript();
+    } else if (snap) {
+      candleCache.set(sym + '|' + iv, snap);
+      $('msg').textContent = 'Live feed unreachable. Showing the saved snapshot.';
+    } else {
+      $('msg').textContent = 'Could not load that pair. Try Demo data or upload a CSV.';
+    }
+    if (showed) prefetchExtras(sym, iv, seq);
+    return seq;
   } finally {
     release();
-    if (seq === state.dataSeq && primary) {
-      runScript();
+    if (seq === state.dataSeq && showed) {
       if (state.kind === 'live' || state.kind === 'snapshot') loadCrowd(sym, seq);
       if (liveOn) startLive();
     }

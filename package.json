@@ -6,7 +6,8 @@
   "description": "Run any Pine Script on a chart with real Hyperliquid candles. Static site, no build step.",
   "scripts": {
     "data": "node scripts/update-data.mjs",
-    "serve": "npx --yes serve . -l 5173"
+    "serve": "npx --yes serve . -l 5173",
+    "test": "node scripts/smoke.mjs"
   },
   "license": "AGPL-3.0-or-later",
   "devDependencies": {
