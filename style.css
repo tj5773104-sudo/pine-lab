@@ -47,3 +47,8 @@ footer p{margin:4px 0}
 .inrow input,.inrow select{max-width:160px;min-width:72px}
 #inputs fieldset{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:4px 8px 8px}
 #inputs legend{padding:0 4px;color:var(--mut);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+table.scan{width:100%;border-collapse:collapse;font-size:12px}
+table.scan th,table.scan td{text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);vertical-align:top}
+table.scan tr{cursor:pointer}
+table.scan th{color:var(--mut);font-weight:700}
+table.scan .err{color:var(--red)}

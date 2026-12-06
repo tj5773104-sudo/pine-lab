@@ -82,6 +82,15 @@
       <h2 id="con-h">Console</h2>
       <div id="con" role="log" aria-live="polite" aria-relevant="additions"></div>
     </section>
+    <section class="card" id="scan-card" aria-labelledby="scan-h">
+      <h2 id="scan-h">Scanner</h2>
+      <p class="note">Runs the current script on BTC, ETH, SOL, HYPE, XRP and DOGE in a background worker, on the timeframe selected above. A hit is a plotshape, plotchar or TRAP in the last N bars. Tap a row to open that coin.</p>
+      <div class="tools">
+        <label>Last <input id="scan-n" type="number" min="1" max="200" value="20" style="width:72px"> bars</label>
+        <button id="scan" type="button">Scan six coins</button>
+      </div>
+      <div id="scan-out"></div>
+    </section>
     <div id="extra"></div>
   </div>
 </main>

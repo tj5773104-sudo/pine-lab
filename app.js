@@ -221,7 +221,15 @@ function genDemo(seed, n, step) {
   return out;
 }
 
+const candleCache = new Map();
 async function fetchCandles(sym, iv) {
+  const key = sym + '|' + iv;
+  if (candleCache.has(key)) return candleCache.get(key);
+  const pack = await fetchCandlesUncached(sym, iv);
+  if (pack) candleCache.set(key, pack);
+  return pack;
+}
+async function fetchCandlesUncached(sym, iv) {
   const step = stepOf(iv);
   const now = Date.now();
   try {
@@ -1182,6 +1190,111 @@ async function copyShareLink() {
   }
 }
 $('share').onclick = () => copyShareLink();
+
+function hitCount(row) {
+  return (row.hits || []).reduce((n, h) => n + h.count, 0);
+}
+let scanWorker = null;
+let scanSeq = 0;
+function renderScan(rows) {
+  const host = $('scan-out');
+  host.replaceChildren();
+  const table = document.createElement('table');
+  table.className = 'scan';
+  const head = document.createElement('tr');
+  const cols = [
+    ['sym', 'Coin'],
+    ['count', 'Hits'],
+    ['what', 'Signals'],
+  ];
+  for (const [key, label] of cols) {
+    const th = document.createElement('th');
+    th.scope = 'col';
+    th.textContent = label;
+    th.addEventListener('click', () => {
+      const dir = th.dataset.dir === 'asc' ? 'desc' : 'asc';
+      const sorted = rows.slice().sort((a, b) => {
+        const av = key === 'count' ? hitCount(a) : key === 'sym' ? a.sym : a.hits.map((h) => h.title).join(', ');
+        const bv = key === 'count' ? hitCount(b) : key === 'sym' ? b.sym : b.hits.map((h) => h.title).join(', ');
+        const cmp = typeof av === 'number' ? av - bv : String(av).localeCompare(String(bv));
+        return dir === 'asc' ? cmp : -cmp;
+      });
+      renderScan(sorted);
+    });
+    head.appendChild(th);
+  }
+  table.appendChild(head);
+  for (const row of rows) {
+    const tr = document.createElement('tr');
+    tr.tabIndex = 0;
+    const open = () => { $('sym').value = row.sym; loadSymbol(row.sym, $('iv').value); };
+    tr.addEventListener('click', open);
+    tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(); });
+    const coin = document.createElement('td');
+    coin.textContent = row.sym;
+    const hits = document.createElement('td');
+    hits.textContent = row.error ? '—' : String(hitCount(row));
+    const what = document.createElement('td');
+    if (row.error) {
+      what.className = 'err';
+      what.textContent = row.error;
+    } else if (!row.hits.length) {
+      what.textContent = 'No signal in this window';
+    } else {
+      what.textContent = row.hits.map((h) => h.title + ' ×' + h.count).join(', ');
+    }
+    tr.append(coin, hits, what);
+    table.appendChild(tr);
+  }
+  host.appendChild(table);
+}
+$('scan').onclick = async () => {
+  const btn = $('scan');
+  const id = ++scanSeq;
+  btn.disabled = true;
+  $('scan-out').textContent = 'Loading candles for six coins…';
+  const iv = $('iv').value;
+  const books = {};
+  try {
+    await Promise.all(['BTC', 'ETH', 'SOL', 'HYPE', 'XRP', 'DOGE'].map(async (sym) => {
+      const book = {};
+      await Promise.all(['15m', '1h', '4h', '1d'].map(async (x) => {
+        const pack = await fetchCandles(sym, x);
+        if (pack) book[x] = pack.rows;
+      }));
+      books[sym] = book;
+    }));
+    if (id !== scanSeq) return;
+    $('scan-out').textContent = 'Scanning in the background. The chart stays usable.';
+    if (!scanWorker) {
+      scanWorker = new Worker(new URL('./scanner-worker.js', import.meta.url), { type: 'module' });
+      scanWorker.onerror = (ev) => {
+        btn.disabled = false;
+        log('Scanner failed to start: ' + (ev.message || 'worker error'), 'err');
+      };
+    }
+    scanWorker.onmessage = (ev) => {
+      if (!ev.data || ev.data.id !== scanSeq) return;
+      btn.disabled = false;
+      const rows = ev.data.rows.slice().sort((a, b) => hitCount(b) - hitCount(a) || a.sym.localeCompare(b.sym));
+      renderScan(rows);
+      const fired = rows.filter((r) => hitCount(r) > 0).length;
+      log('Scan finished. ' + fired + ' of ' + rows.length + ' coins fired in the window.', 'ok');
+    };
+    scanWorker.postMessage({
+      id,
+      code: $('code').value,
+      tf: tfOf(iv),
+      step: stepOf(iv),
+      lastN: Math.max(1, Math.min(200, parseInt($('scan-n').value, 10) || 20)),
+      books,
+    });
+  } catch (err) {
+    btn.disabled = false;
+    $('scan-out').textContent = '';
+    log('Scan could not load candles: ' + err.message, 'err');
+  }
+};
 
 async function boot() {
   refreshSaved();
