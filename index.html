@@ -91,6 +91,19 @@
       </div>
       <div id="scan-out"></div>
     </section>
+    <section class="card" id="crowd-card" aria-labelledby="crowd-h">
+      <h2 id="crowd-h">Crowd data</h2>
+      <p id="crowd-read" class="note">Hyperliquid funding and open interest load with the symbol.</p>
+      <p class="note">Score definition, when "Blend funding" is on and the script plots "Crowd score": adjusted = clamp(Pine score + 25 × clamp(funding z-score, −1, 1), −100, 100). The z-score is the funding rate versus the previous 100 Hyperliquid funding prints. Latest open interest is shown and is not in the historical score, because the public info API has no open-interest history.</p>
+      <label class="check"><input id="show-fund" type="checkbox"> Funding history</label>
+      <label class="check"><input id="show-book" type="checkbox"> Order-book depth strip</label>
+      <label class="check"><input id="blend-fund" type="checkbox"> Blend funding into the 70 IQ score</label>
+    </section>
+    <section class="card" id="strat-card" hidden aria-labelledby="strat-h">
+      <h2 id="strat-h">Strategy tester</h2>
+      <p id="strat-warn" class="note"></p>
+      <div id="strat-stats"></div>
+    </section>
     <div id="extra"></div>
   </div>
 </main>

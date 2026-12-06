@@ -18,6 +18,7 @@ const state = {
   bundleVia: {},
   kind: 'demo',
   inputOverrides: {},
+  crowd: { funding: [], oi: null, fundingNow: null, mark: null, book: null, showFunding: false, showBook: false, blend: false },
   hasRun: false,
   indSeries: [],
   markerHandles: [],
@@ -307,7 +308,10 @@ async function loadSymbol(sym, iv) {
   return seq;
   } finally {
     release();
-    if (seq === state.dataSeq && primary) runScript();
+    if (seq === state.dataSeq && primary) {
+      runScript();
+      if (state.kind === 'live' || state.kind === 'snapshot') loadCrowd(sym, seq);
+    }
   }
 }
 
@@ -355,12 +359,17 @@ $('csv').addEventListener('change', (e) => {
       state.bundle = {};
       state.bundleVia = {};
       state.kind = 'csv';
+  state.crowd.funding = [];
+  state.crowd.book = null;
+  state.crowd.oi = null;
+  state.crowd.fundingNow = null;
       state.step = inferStep(d);
       state.tf = tfFromStep(state.step);
       state.sym = f.name.replace(/\.\w+$/, '').slice(0, 24) || 'CSV';
       $('msg').textContent = d.length + ' CSV candles loaded. Other timeframes are not available for this file.';
       state.bundleReady = Promise.resolve();
       applyData(d, 'CSV: ' + f.name, 'file');
+      writeCrowdReadout();
       runScript();
     } catch (err) {
       $('msg').textContent = 'CSV problem: ' + err.message;
@@ -378,6 +387,10 @@ $('btnDemo').onclick = () => {
   state.bundle = {};
   state.bundleVia = {};
   state.kind = 'demo';
+  state.crowd.funding = [];
+  state.crowd.book = null;
+  state.crowd.oi = null;
+  state.crowd.fundingNow = null;
   state.iv = $('iv').value;
   state.step = stepOf(state.iv);
   state.tf = tfOf(state.iv);
@@ -385,6 +398,7 @@ $('btnDemo').onclick = () => {
   $('msg').textContent = 'Synthetic demo prices. They are not a market.';
   state.bundleReady = Promise.resolve();
   applyData(genDemo((Math.random() * 1e5) | 0, 1200, state.step), 'DEMO DATA (synthetic)', 'demo');
+  writeCrowdReadout();
   runScript();
 };
 
@@ -623,6 +637,7 @@ async function runScript() {
   }
   clearInd();
   state.hasRun = true;
+  state.crowd.blended = false;
   const t0 = performance.now();
   const box = $('chartbox');
   let pine = null;
@@ -699,8 +714,15 @@ async function runScript() {
         const t = Math.floor(d.time / 1000);
         if (!timeSet.has(t)) continue;
         if (!num(d.value)) { pts.push({ time: t }); continue; }
-        const c = cssColor(d.options && d.options.color);
-        pts.push(c && c !== base ? { time: t, value: d.value, color: c } : { time: t, value: d.value });
+        let value = d.value;
+        let c = cssColor(d.options && d.options.color);
+        if (state.crowd.blend && /crowd score/i.test(String(p.title || key)) && state.crowd.funding.length) {
+          const z = Math.max(-1, Math.min(1, fundingZ(t)));
+          value = Math.max(-100, Math.min(100, value + 25 * z));
+          c = value >= 0 ? 'rgba(239,83,80,0.85)' : 'rgba(38,166,154,0.85)';
+          state.crowd.blended = true;
+        }
+        pts.push(c && c !== base ? { time: t, value, color: c } : { time: t, value });
       }
       const clean = dedupePoints(pts);
       if (!clean.some((pt) => num(pt.value))) continue;
@@ -749,6 +771,7 @@ async function runScript() {
       else log('Shapes for a lower pane had no series to attach to, so they were skipped.', 'warn');
     }
 
+    if (state.crowd.showFunding && state.crowd.funding.length) addFundingSeries(timeSet, seriesByPane);
     state.draw.boxes = drawList(plots, '__boxes__');
     state.draw.lines = drawList(plots, '__lines__');
     state.draw.labels = drawList(plots, '__labels__');
@@ -765,9 +788,9 @@ async function runScript() {
       'ok'
     );
     if (skipped.length) log('Not drawn here: ' + skipped.join(', '), 'warn');
-    if (decl === 'strategy') {
-      log('This is a strategy(). Plots are drawn. The trade list and equity curve are not on the chart yet. Nothing was sent to an exchange.', 'warn');
-    }
+    if (state.crowd.blended) log('70 IQ score includes the funding adjustment described in the Crowd data card.', 'ok');
+    state.crowd.blended = false;
+    renderStrategy(res, decl, timeSet);
     const warnings = Array.isArray(res.warnings) ? res.warnings : [];
     for (const w of warnings) {
       const text = typeof w === 'string' ? w : (w && (w.message || w.text)) || JSON.stringify(w);
@@ -856,6 +879,268 @@ function renderTables() {
     }
     if (table.rows.length) host.appendChild(table);
   });
+}
+
+async function postInfo(body) {
+  const r = await fetch('https://api.hyperliquid.xyz/info', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) throw new Error('Hyperliquid HTTP ' + r.status);
+  return r.json();
+}
+function fundingZ(barSec) {
+  const f = state.crowd.funding;
+  if (!f.length) return 0;
+  let lo = 0;
+  let hi = f.length - 1;
+  let idx = -1;
+  while (lo <= hi) {
+    const m = (lo + hi) >> 1;
+    if (f[m].time <= barSec) { idx = m; lo = m + 1; }
+    else hi = m - 1;
+  }
+  if (idx < 5) return 0;
+  const from = Math.max(0, idx - 99);
+  let sum = 0;
+  for (let i = from; i <= idx; i++) sum += f[i].rate;
+  const n = idx - from + 1;
+  const mean = sum / n;
+  let v = 0;
+  for (let i = from; i <= idx; i++) {
+    const d = f[i].rate - mean;
+    v += d * d;
+  }
+  const sd = Math.sqrt(v / n);
+  return sd === 0 ? 0 : (f[idx].rate - mean) / sd;
+}
+function addFundingSeries(timeSet, seriesByPane) {
+  const pts = [];
+  for (const b of state.data) {
+    const idxRate = (() => {
+      const f = state.crowd.funding;
+      let lo = 0, hi = f.length - 1, idx = -1;
+      while (lo <= hi) {
+        const m = (lo + hi) >> 1;
+        if (f[m].time <= b.time) { idx = m; lo = m + 1; }
+        else hi = m - 1;
+      }
+      return idx >= 0 ? f[idx].rate : null;
+    })();
+    if (idxRate == null || !timeSet.has(b.time)) pts.push({ time: b.time });
+    else pts.push({ time: b.time, value: idxRate * 100, color: idxRate >= 0 ? 'rgba(239,83,80,0.8)' : 'rgba(38,166,154,0.8)' });
+  }
+  const clean = dedupePoints(pts);
+  if (!clean.some((p) => num(p.value))) return;
+  let pane = 1;
+  while (seriesByPane.has(pane)) pane++;
+  const s = chart.addSeries(LW.HistogramSeries, {
+    priceLineVisible: false,
+    lastValueVisible: true,
+    title: 'Funding %',
+    base: 0,
+    priceFormat: { type: 'price', precision: 5, minMove: 0.00001 },
+  }, pane);
+  s.setData(clean);
+  state.indSeries.push(s);
+  seriesByPane.set(pane, s);
+}
+function drawBook(pw) {
+  const book = state.crowd.book;
+  if (!state.crowd.showBook || !book) return;
+  const levels = book.bids.concat(book.asks);
+  const max = levels.reduce((m, l) => Math.max(m, l.sz), 0) || 1;
+  const x = Math.max(0, pw - 16);
+  for (const l of book.bids) {
+    const y = candle.priceToCoordinate(l.px);
+    if (y == null) continue;
+    octx.fillStyle = 'rgba(38,166,154,' + (0.2 + 0.7 * l.sz / max).toFixed(3) + ')';
+    octx.fillRect(x, y, 12, 3);
+  }
+  for (const l of book.asks) {
+    const y = candle.priceToCoordinate(l.px);
+    if (y == null) continue;
+    octx.fillStyle = 'rgba(239,83,80,' + (0.2 + 0.7 * l.sz / max).toFixed(3) + ')';
+    octx.fillRect(x, y, 12, 3);
+  }
+}
+function writeCrowdReadout() {
+  const el = $('crowd-read');
+  if (!el) return;
+  if (state.kind === 'demo' || state.kind === 'csv') {
+    el.textContent = 'Funding and open interest are Hyperliquid fields. Demo data and a CSV do not have them.';
+    return;
+  }
+  const c = state.crowd;
+  if (c.oi == null && !c.funding.length) {
+    el.textContent = 'No crowd data for this symbol yet.';
+    return;
+  }
+  const fund = c.fundingNow == null ? '—' : (c.fundingNow * 100).toFixed(5) + '%';
+  const oi = c.oi == null ? '—' : c.oi.toLocaleString(undefined, { maximumFractionDigits: 2 });
+  const mark = c.mark == null ? '' : ' Mark ' + c.mark;
+  el.textContent = state.sym + ' funding now ' + fund + ' per hour. Open interest ' + oi + ' coins (latest snapshot only).' + mark + '. Funding history points: ' + c.funding.length + '.';
+}
+async function refreshBook(sym) {
+  try {
+    const book = await postInfo({ type: 'l2Book', coin: sym });
+    const bids = (book.levels?.[0] || []).map((l) => ({ px: +l.px, sz: +l.sz })).filter((l) => l.px && l.sz);
+    const asks = (book.levels?.[1] || []).map((l) => ({ px: +l.px, sz: +l.sz })).filter((l) => l.px && l.sz);
+    if (sym !== state.sym) return;
+    state.crowd.book = { bids, asks, time: book.time || Date.now() };
+    state.lastSig = '';
+  } catch (err) {
+    log('Order book failed: ' + err.message, 'warn');
+  }
+}
+async function loadCrowd(sym, seq) {
+  try {
+    const now = Date.now();
+    const [fund, ctx] = await Promise.all([
+      postInfo({ type: 'fundingHistory', coin: sym, startTime: now - 40 * 24 * 3600 * 1000 }),
+      postInfo({ type: 'metaAndAssetCtxs' }),
+    ]);
+    if (seq !== state.dataSeq || sym !== state.sym) return;
+    state.crowd.funding = (Array.isArray(fund) ? fund : [])
+      .map((x) => ({ time: Math.floor(x.time / 1000), rate: +x.fundingRate }))
+      .filter((x) => Number.isFinite(x.rate))
+      .sort((a, b) => a.time - b.time);
+    const names = ctx?.[0]?.universe || [];
+    const i = names.findIndex((u) => u.name === sym);
+    const asset = i >= 0 ? ctx[1][i] : null;
+    state.crowd.oi = asset ? +asset.openInterest : null;
+    state.crowd.fundingNow = asset ? +asset.funding : null;
+    state.crowd.mark = asset ? +asset.markPx : null;
+    writeCrowdReadout();
+    if (state.crowd.showBook) await refreshBook(sym);
+    if (state.crowd.blend || state.crowd.showFunding) runScript();
+  } catch (err) {
+    if (seq === state.dataSeq) {
+      $('crowd-read').textContent = 'Crowd data failed: ' + err.message;
+      log('Crowd data failed: ' + err.message, 'warn');
+    }
+  }
+}
+$('show-fund').addEventListener('change', () => {
+  state.crowd.showFunding = $('show-fund').checked;
+  runScript();
+});
+$('show-book').addEventListener('change', () => {
+  state.crowd.showBook = $('show-book').checked;
+  state.lastSig = '';
+  if (state.crowd.showBook && (state.kind === 'live' || state.kind === 'snapshot')) refreshBook(state.sym);
+});
+$('blend-fund').addEventListener('change', () => {
+  state.crowd.blend = $('blend-fund').checked;
+  runScript();
+});
+setInterval(() => {
+  if (state.crowd.showBook && (state.kind === 'live' || state.kind === 'snapshot')) refreshBook(state.sym);
+}, 20000);
+
+function renderStrategy(res, decl, timeSet) {
+  const card = $('strat-card');
+  const st = res && res.strategy;
+  if (!card) return;
+  if (decl !== 'strategy' || !st) {
+    card.hidden = true;
+    return;
+  }
+  card.hidden = false;
+  const closed = Array.isArray(st.closedtrades) ? st.closedtrades : [];
+  const wins = closed.filter((t) => (t.profit || 0) > 0);
+  const losses = closed.filter((t) => (t.profit || 0) < 0);
+  const grossProfit = wins.reduce((s, t) => s + t.profit, 0);
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + t.profit, 0));
+  const profitFactor = grossLoss === 0 ? (grossProfit > 0 ? '∞' : '0') : (grossProfit / grossLoss).toFixed(2);
+  const winRate = closed.length ? Math.round(100 * wins.length / closed.length) + '%' : '—';
+  const rVals = closed.map((t) => (t.max_drawdown > 0 ? t.profit / t.max_drawdown : null)).filter((v) => v != null);
+  const avgR = rVals.length ? (rVals.reduce((a, b) => a + b, 0) / rVals.length).toFixed(2) : '—';
+  const cfg = st.config || {};
+  const noFees = !(Number(cfg.commission_value) > 0) && !(Number(cfg.slippage) > 0);
+  const feeLine = noFees
+    ? 'No fees or slippage. PineTS filled these inside the candle model. This is not a live fill and it is not an edge.'
+    : 'PineTS commission is ' + cfg.commission_value + ' (' + (cfg.commission_type || 'cash') + '), slippage ' + (cfg.slippage || 0) + '. Still a simulation, not a live fill.';
+  const empty = closed.length + (st.opentrades || []).length === 0
+    ? ' No trades were opened. A fixed quantity that costs more than the account is skipped. percent_of_equity is the setting that usually fills.'
+    : '';
+  $('strat-warn').textContent = feeLine + empty;
+  const stats = [
+    ['Closed trades', String(closed.length)],
+    ['Open trades', String((st.opentrades || []).length)],
+    ['Win rate', winRate],
+    ['Profit factor', String(profitFactor)],
+    ['Net profit', (st.netprofit ?? 0).toFixed(2) + ' ' + (st.account_currency || cfg.currency || '')],
+    ['Max drawdown', (st.max_drawdown ?? 0).toFixed(2)],
+    ['Average R', avgR + (avgR === '—' ? '' : ' (1R = that trade\'s worst open loss)')],
+  ];
+  const host = $('strat-stats');
+  host.replaceChildren();
+  const table = document.createElement('table');
+  table.className = 'scan';
+  for (const [k, v] of stats) {
+    const tr = document.createElement('tr');
+    const a = document.createElement('td');
+    a.textContent = k;
+    const b = document.createElement('td');
+    b.textContent = v;
+    tr.append(a, b);
+    table.appendChild(tr);
+  }
+  host.appendChild(table);
+  const marks = [];
+  for (const t of closed.concat(st.opentrades || [])) {
+    const side = (t.size || 0) >= 0 ? 1 : -1;
+    const et = Math.floor((t.entry_time || 0) / 1000);
+    if (timeSet.has(et)) {
+      marks.push({
+        time: et,
+        position: side > 0 ? 'belowBar' : 'aboveBar',
+        shape: side > 0 ? 'arrowUp' : 'arrowDown',
+        color: '#7cf0c0',
+        text: t.entry_id || 'entry',
+      });
+    }
+    if (t.exit_time) {
+      const xt = Math.floor(t.exit_time / 1000);
+      if (timeSet.has(xt)) {
+        marks.push({
+          time: xt,
+          position: side > 0 ? 'aboveBar' : 'belowBar',
+          shape: 'circle',
+          color: (t.profit || 0) >= 0 ? '#26a69a' : '#ef5350',
+          text: 'exit',
+        });
+      }
+    }
+  }
+  setMarkers(candle, marks, state.markerHandles);
+  let equity = Number(st.initial_capital || cfg.initial_capital || 0);
+  const start = state.data[0] && state.data[0].time;
+  const pts = start ? [{ time: start, value: equity }] : [];
+  const ordered = closed.slice().sort((a, b) => (a.exit_time || 0) - (b.exit_time || 0));
+  for (const t of ordered) {
+    equity += Number(t.profit) || 0;
+    const time = Math.floor((t.exit_time || 0) / 1000);
+    if (timeSet.has(time)) pts.push({ time, value: equity });
+  }
+  const clean = dedupePoints(pts);
+  if (clean.some((p) => num(p.value))) {
+    const pane = Math.max(1, chart.panes().length);
+    const s = chart.addSeries(LW.LineSeries, {
+      color: '#f0b35e',
+      lineWidth: 2,
+      priceLineVisible: false,
+      lastValueVisible: true,
+      title: 'Equity',
+      priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
+    }, pane);
+    s.setData(clean);
+    state.indSeries.push(s);
+    try { chart.panes()[0].setStretchFactor(3); } catch { /* ignore */ }
+  }
+  log('Strategy simulation: ' + closed.length + ' closed trades. Nothing was sent to an exchange.', noFees ? 'warn' : 'ok');
 }
 
 function draw() {
@@ -975,6 +1260,7 @@ function draw() {
     octx.fillStyle = cssColor(l.textcolor) || '#fff';
     octx.fillText(t, x - tw / 2 + 5, y + 4);
   }
+  drawBook(pw);
   octx.restore();
 }
 
