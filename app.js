@@ -17,6 +17,7 @@ const state = {
   bundle: {},
   bundleVia: {},
   kind: 'demo',
+  inputOverrides: {},
   hasRun: false,
   indSeries: [],
   markerHandles: [],
@@ -504,6 +505,100 @@ function setMarkers(series, markers, bucket) {
   }
 }
 
+let inputSig = '';
+function renderInputs(code) {
+  const card = $('inputs-card');
+  const host = $('inputs');
+  if (!engine || !card || !host) return;
+  let meta = [];
+  try { meta = new engine.Indicator(code).getInputsMeta() || []; }
+  catch { meta = []; }
+  const sig = JSON.stringify(meta.map((m) => [m.id, m.title, m.type, m.defval, m.minval, m.maxval, m.step, m.options, m.group]));
+  if (!meta.length) {
+    card.hidden = true;
+    host.replaceChildren();
+    inputSig = '';
+    return;
+  }
+  card.hidden = false;
+  if (sig === inputSig) return;
+  inputSig = sig;
+  const titles = new Set(meta.map((m) => m.title || m.name));
+  for (const key of Object.keys(state.inputOverrides)) {
+    if (!titles.has(key)) delete state.inputOverrides[key];
+  }
+  host.replaceChildren();
+  let box = host;
+  let lastGroup = null;
+  for (const m of meta) {
+    const group = m.group || '';
+    if (group !== lastGroup) {
+      lastGroup = group;
+      if (group) {
+        const fs = document.createElement('fieldset');
+        const legend = document.createElement('legend');
+        legend.textContent = group;
+        fs.appendChild(legend);
+        host.appendChild(fs);
+        box = fs;
+      } else box = host;
+    }
+    const title = m.title || m.name || m.id;
+    const row = document.createElement('label');
+    row.className = 'inrow';
+    const span = document.createElement('span');
+    span.textContent = title;
+    row.appendChild(span);
+    const current = Object.prototype.hasOwnProperty.call(state.inputOverrides, title) ? state.inputOverrides[title] : m.defval;
+    let control;
+    const commit = (value) => {
+      state.inputOverrides[title] = value;
+      runScript();
+    };
+    if (m.type === 'bool') {
+      control = document.createElement('input');
+      control.type = 'checkbox';
+      control.checked = !!current;
+      control.addEventListener('change', () => commit(control.checked));
+    } else if (m.type === 'source' || (Array.isArray(m.options) && m.options.length)) {
+      control = document.createElement('select');
+      const opts = m.options && m.options.length ? m.options : ['open', 'high', 'low', 'close', 'hl2', 'hlc3', 'ohlc4'];
+      for (const opt of opts) {
+        const o = document.createElement('option');
+        o.value = String(opt);
+        o.textContent = String(opt);
+        control.appendChild(o);
+      }
+      control.value = String(current ?? m.defval ?? '');
+      control.addEventListener('change', () => commit(m.type === 'int' ? parseInt(control.value, 10) : control.value));
+    } else if (m.type === 'int' || m.type === 'float') {
+      control = document.createElement('input');
+      control.type = 'number';
+      if (m.minval != null) control.min = String(m.minval);
+      if (m.maxval != null) control.max = String(m.maxval);
+      control.step = m.step != null ? String(m.step) : (m.type === 'int' ? '1' : 'any');
+      control.value = current == null ? '' : String(current);
+      control.addEventListener('change', () => {
+        const n = m.type === 'int' ? parseInt(control.value, 10) : Number(control.value);
+        if (!Number.isFinite(n)) return;
+        commit(n);
+      });
+    } else {
+      control = document.createElement('input');
+      control.type = 'text';
+      control.value = current == null ? '' : String(current);
+      control.addEventListener('change', () => commit(control.value));
+    }
+    row.appendChild(control);
+    box.appendChild(row);
+  }
+}
+let inputTimer = 0;
+$('code').addEventListener('input', () => {
+  clearTimeout(inputTimer);
+  inputTimer = setTimeout(() => { if (engine) renderInputs($('code').value); }, 350);
+});
+
 async function runScript() {
   const code = $('code').value;
   if (!code.trim()) return;
@@ -527,6 +622,10 @@ async function runScript() {
     pine = new eng.PineTS(makeProvider(), state.sym, state.tf);
     state.pine = pine;
     const ind = new eng.Indicator(code);
+    for (const [key, value] of Object.entries(state.inputOverrides)) {
+      try { ind.input[key] = value; } catch { /* title is not an input */ }
+    }
+    renderInputs(code);
     let decl = 'script';
     try { decl = ind.getDeclarationType() || 'script'; } catch { /* keep generic */ }
     const res = await pine.run(ind);
@@ -1051,6 +1150,7 @@ function sharePayload() {
     iv: $('iv').value,
     code: $('code').value,
     name: $('sname').value.trim(),
+    inputs: state.inputOverrides,
   };
 }
 async function readShare() {
@@ -1094,6 +1194,7 @@ async function boot() {
     if (shared.sym && [...$('sym').options].some((o) => o.value === shared.sym)) $('sym').value = shared.sym;
     if (shared.iv && [...$('iv').options].some((o) => o.value === shared.iv)) $('iv').value = shared.iv;
     if (shared.name) $('sname').value = shared.name;
+    if (shared.inputs && typeof shared.inputs === 'object') state.inputOverrides = shared.inputs;
     log('Opened a shared script for ' + $('sym').value + ' ' + $('iv').value + '.', 'ok');
   } else {
     $('code').value = $('ex-ema').textContent;

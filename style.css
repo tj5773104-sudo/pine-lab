@@ -42,3 +42,8 @@ footer{padding:14px 16px 28px;border-top:1px solid var(--line);color:var(--mut);
 footer a{color:var(--acc)}
 footer p{margin:4px 0}
 .rowbtns{display:flex;flex-wrap:wrap;gap:6px}
+.inrow{display:flex;justify-content:space-between;gap:8px;align-items:center;margin:6px 0;font-size:13px}
+.inrow span{color:var(--tx)}
+.inrow input,.inrow select{max-width:160px;min-width:72px}
+#inputs fieldset{border:1px solid var(--line);border-radius:8px;margin:8px 0;padding:4px 8px 8px}
+#inputs legend{padding:0 4px;color:var(--mut);font-size:11px;letter-spacing:.08em;text-transform:uppercase}
