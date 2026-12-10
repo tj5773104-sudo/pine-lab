@@ -1429,6 +1429,119 @@ $('del').onclick = () => {
   log('Deleted "' + n + '"');
 };
 
+const USER_KEY = 'pinelab.userKey';
+const USER_BASE = 'pinelab.userBase';
+function loadOwnKey() {
+  try {
+    const key = localStorage.getItem(USER_KEY) || '';
+    const base = localStorage.getItem(USER_BASE) || '';
+    if (key) {
+      $('own-key').value = key;
+      $('own-key-on').checked = true;
+      $('own-key-box').hidden = false;
+    }
+    if (base) $('own-base').value = base;
+  } catch { /* private mode */ }
+}
+$('own-key-on').addEventListener('change', () => {
+  $('own-key-box').hidden = !$('own-key-on').checked;
+});
+function persistOwnKey() {
+  try {
+    if (!$('own-key-on').checked) return;
+    const key = $('own-key').value.trim();
+    const base = $('own-base').value.trim();
+    if (key) localStorage.setItem(USER_KEY, key);
+    else localStorage.removeItem(USER_KEY);
+    if (base) localStorage.setItem(USER_BASE, base);
+    else localStorage.removeItem(USER_BASE);
+  } catch { /* private mode */ }
+}
+function scriptName(description) {
+  const clean = description.replace(/\s+/g, ' ').trim().slice(0, 42);
+  return clean || 'Generated indicator';
+}
+function saveNamed(name, code) {
+  const saved = store();
+  saved[name] = code;
+  if (putStore(saved)) {
+    refreshSaved();
+    $('saved').value = name;
+  }
+}
+function latestPineError() {
+  const row = document.querySelector('#con .err');
+  if (!row) return 'PineTS rejected the script.';
+  return row.textContent.replace(/^\d{2}:\d{2}:\d{2}\s+/, '');
+}
+async function callGenerate(description, previous, error) {
+  persistOwnKey();
+  const headers = { 'Content-Type': 'application/json' };
+  const body = { description };
+  if ($('own-key-on').checked) {
+    const key = $('own-key').value.trim();
+    if (key) headers['x-user-key'] = key;
+    const base = $('own-base').value.trim();
+    if (base) body.baseUrl = base;
+  }
+  if (previous) body.previous = previous;
+  if (error) body.error = error;
+  const response = await fetch('/api/generate', { method: 'POST', headers, body: JSON.stringify(body) });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || ('Generator returned HTTP ' + response.status));
+  if (!data.script) throw new Error('The generator returned no script.');
+  return data.script;
+}
+$('describe-go').onclick = async () => {
+  const description = $('describe').value.trim();
+  const status = $('describe-status');
+  if (!description) {
+    status.textContent = 'Type what the indicator should do.';
+    return;
+  }
+  if (description.length > 500) {
+    status.textContent = 'Keep the description to 500 characters.';
+    return;
+  }
+  if (state.data.length < 30) {
+    status.textContent = 'Load candles first, then try again.';
+    return;
+  }
+  const button = $('describe-go');
+  button.disabled = true;
+  const name = scriptName(description);
+  $('sname').value = name;
+  let previous = '';
+  let pineError = '';
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      status.textContent = attempt === 0
+        ? 'Writing the script…'
+        : 'PineTS rejected it. Asking for a fix (' + attempt + ' of 2)…';
+      const script = await callGenerate(description, previous, pineError);
+      previous = script;
+      $('code').value = script;
+      state.inputOverrides = {};
+      inputSig = '';
+      saveNamed(name, script);
+      await runScript();
+      if ($('chartbox').dataset.status === 'ok') {
+        status.textContent = 'On the chart, saved as “' + name + '”. Generated scripts can be wrong. Rename it below if you want.';
+        log('Generated indicator saved as "' + name + '".', 'ok');
+        return;
+      }
+      pineError = latestPineError();
+    }
+    status.textContent = 'Still failing after two fixes. ' + pineError;
+  } catch (err) {
+    status.textContent = err.message;
+    log(err.message, 'err');
+  } finally {
+    button.disabled = false;
+  }
+};
+loadOwnKey();
+
 async function loadMeta() {
   try {
     const r = await fetch('data/meta.json');

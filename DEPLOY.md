@@ -2,15 +2,26 @@
 
 Pine Lab is a static site. Publish the repository root. There is no build step and no bundler.
 
+## Describe an indicator
+
+`POST /api/generate` writes a Pine script with the Vercel AI SDK and AI Gateway. The model is `anthropic/claude-haiku-5.5` (about $0.10 / $0.50 per million input / output tokens). Output is capped at 1200 tokens. Descriptions are capped at 500 characters.
+
+On Vercel, the AI SDK authenticates with the project OIDC token. **No API key belongs in the repo, and none is required for the default path**, as long as `AI_GATEWAY_API_KEY` is not set on the project. A set key is used instead of OIDC, even if the key is wrong.
+
+The owner needs, on the Vercel project `pine-lab`:
+
+- AI Gateway enabled, with billing or credits that can pay for `anthropic/claude-haiku-5.5`.
+- `AI_GATEWAY_API_KEY` left unset, so OIDC is used.
+
+Local calls need `vercel link` and `vercel env pull`, which writes a short-lived `VERCEL_OIDC_TOKEN` into `.env.local`. That file is gitignored. This environment cannot call the gateway.
+
+A visitor can turn on "Use my own key". The key and an optional https base URL (default `https://ai-gateway.vercel.sh/v1`, or `https://api.openai.com/v1` for an OpenAI key) stay in `localStorage` (`pinelab.userKey`, `pinelab.userBase`). The page sends the key only on that request, in the `x-user-key` header. The function does not write it anywhere and strips it from error text. Those requests skip the shared limit and use the visitor's account. OpenAI's host is called with model `gpt-5-mini`; any other base URL is called with `anthropic/claude-haiku-5.5`.
+
+The shared limit is 10 generations per IP per UTC day, counted in memory on one function instance. It is not shared across instances or regions, and a cold start resets it. Each automatic PineTS fix counts as one generation. Up to two fixes are attempted.
+
 ## Live URL
 
-**Not deployed.** This environment has no Vercel token and no Cloudflare account, so nothing was published. The repo is ready for Vercel:
-
-1. Import `https://github.com/tj5773104-sudo/pine-lab` in the Vercel dashboard, or run `npx vercel` after `vercel login`.
-2. Framework preset: **Other**. `vercel.json` sets `"framework": null`.
-3. Build command: empty.
-4. Output directory: the repository root.
-5. Production branch: `main`, after this pull request is merged.
+The production site is https://pine-lab-mu.vercel.app (Vercel project `pine-lab`). Pushes to `main` deploy there. Framework preset is Other (`"framework": null` in `vercel.json`), there is no build command, and the output is the repository root. `/api/generate.js` is a Vercel Function beside the static files.
 
 `npx serve . -l 5173` is the local equivalent (`npm run serve`).
 

@@ -48,11 +48,28 @@
       <canvas id="ov" aria-hidden="true"></canvas>
       <div id="tables"></div>
     </div>
-    <p class="note">PineTS draws plots, shapes, backgrounds, boxes, lines and a plain readout of tables. It is not TradingView. A script that calls <code>request.security</code> on a timeframe that is not loaded stops with an error instead of inventing bars. Background colours use the engine's alpha, so tints are often faint. Demo data is synthetic. Nothing on this page sends an order. A webhook you save is the only request that leaves the browser, and only when a live alert fires.</p>
+    <p class="note">PineTS draws plots, shapes, backgrounds, boxes, lines and a plain readout of tables. It is not TradingView. A script that calls <code>request.security</code> on a timeframe that is not loaded stops with an error instead of inventing bars. Background colours use the engine's alpha, so tints are often faint. Demo data is synthetic. Nothing on this page sends an order. Describe sends your sentence to the generator. A saved webhook is posted only when a live alert fires.</p>
   </div>
   <div id="side">
     <section class="card" aria-labelledby="ed-h">
       <h2 id="ed-h">Pine editor</h2>
+      <div class="describe" id="describe-box">
+        <h3 id="describe-h">Describe an indicator</h3>
+        <label class="sr" for="describe">Plain-English description</label>
+        <textarea id="describe" maxlength="500" rows="3" placeholder="RSI divergence with buy/sell arrows"></textarea>
+        <div class="tools">
+          <button class="p" id="describe-go" type="button">Write it</button>
+        </div>
+        <label class="check" for="own-key-on"><input id="own-key-on" type="checkbox"> Use my own key</label>
+        <div id="own-key-box" hidden>
+          <label class="sr" for="own-key">API key</label>
+          <input id="own-key" type="password" autocomplete="off" spellcheck="false" placeholder="AI Gateway or OpenAI-compatible key">
+          <label class="sr" for="own-base">API base URL</label>
+          <input id="own-base" type="url" inputmode="url" autocomplete="off" placeholder="https://ai-gateway.vercel.sh/v1" value="https://ai-gateway.vercel.sh/v1">
+        </div>
+        <p class="note">Generated scripts can be wrong. Read the code before you trust a signal. The shared generator allows about 10 tries per IP per day on each server instance, including automatic fixes. That count is not shared across every instance and it resets when the instance restarts. Your own key stays in this browser only and skips that limit.</p>
+        <p class="note" id="describe-status" role="status"></p>
+      </div>
       <div class="tools">
         <button class="p" id="run" type="button">Run</button>
         <label class="file">Upload .pine<input type="file" id="pf" accept=".pine,.txt,text/plain"></label>

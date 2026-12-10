@@ -12,7 +12,7 @@ header{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 
 .chip{font:11px ui-monospace,Menlo,monospace;padding:3px 8px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
 .chip.demo{color:var(--amb);border-color:#5a4520}.chip.live,.chip.file{color:var(--acc);border-color:#1f5a46}
 .bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:10px 14px;background:var(--panel)}
-select,input[type=text],input[type=number],button,.file{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;min-height:36px}
+select,input[type=text],input[type=number],input[type=password],input[type=url],button,.file{background:var(--panel2);color:var(--tx);border:1px solid var(--line);border-radius:8px;padding:8px 10px;font:inherit;min-height:36px}
 button,.file{cursor:pointer}button:hover,.file:hover{border-color:var(--acc)}
 button.p{background:var(--acc);color:#04130d;border-color:var(--acc);font-weight:700}
 button:disabled{opacity:.55;cursor:not-allowed}
@@ -33,7 +33,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .card h2,.card h3{margin:0 0 8px;font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--mut);font-weight:700}
 .tools{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;align-items:center}
 .tools button,.tools select,.tools .file,.tools input{padding:6px 9px;font-size:13px}
-#code{width:100%;height:220px;resize:vertical;background:#0b1019;color:#cfe3ff;border:1px solid var(--line);border-radius:8px;padding:10px;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace;tab-size:4;white-space:pre;overflow:auto}
+#describe,#code{width:100%;resize:vertical;background:#0b1019;color:#cfe3ff;border:1px solid var(--line);border-radius:8px;padding:10px;font:12.5px/1.5 ui-monospace,Menlo,Consolas,monospace}
+#describe{min-height:72px;height:72px;color:var(--tx);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+#own-key,#own-base{width:100%;margin-top:6px}
+.describe{margin-bottom:10px}
+#code{height:220px;tab-size:4;white-space:pre;overflow:auto}
 @media(min-width:980px){#code{height:320px}}
 #con{font:12px/1.5 ui-monospace,Menlo,monospace;max-height:200px;overflow:auto;color:var(--mut)}
 #con .err{color:var(--red)}#con .ok{color:var(--acc)}#con .warn{color:var(--amb)}
