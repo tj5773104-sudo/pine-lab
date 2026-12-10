@@ -1,11 +1,16 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { generateText } from 'ai';
+import { checkBotId } from 'botid/server';
+import { Ratelimit } from '@upstash/ratelimit';
+import { Redis } from '@upstash/redis';
 
 // Cheap coding model on Vercel AI Gateway. OIDC on Vercel when AI_GATEWAY_API_KEY is unset.
 const MODEL = 'anthropic/claude-haiku-5.5';
 const OPENAI_MODEL = 'gpt-5-mini';
 const MAX_DESCRIPTION = 500;
 const MAX_OUTPUT_TOKENS = 1200;
-const DAILY_LIMIT = 10;
+const IP_LIMIT = 10;
+const GLOBAL_LIMIT = 300;
 
 const SYSTEM = `You write one Pine Script v6 indicator for the PineTS engine running in a browser.
 Return only the script. No markdown fences, no explanation.
@@ -19,7 +24,39 @@ PineTS limits you must respect:
 - Keep the script short, under about 80 lines.
 - Every plot needs a title string.`;
 
-const hits = new Map();
+let ipLimit;
+let globalLimit;
+
+function redisConfigured() {
+  return Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN);
+}
+
+function limiters() {
+  if (!redisConfigured()) return null;
+  if (!ipLimit) {
+    const redis = Redis.fromEnv();
+    const common = { redis, timeout: 0, ephemeralCache: false, analytics: false };
+    ipLimit = new Ratelimit({
+      ...common,
+      limiter: Ratelimit.fixedWindow(IP_LIMIT, '1 d'),
+      prefix: 'pinelab:ip',
+    });
+    globalLimit = new Ratelimit({
+      ...common,
+      limiter: Ratelimit.fixedWindow(GLOBAL_LIMIT, '1 d'),
+      prefix: 'pinelab:global',
+    });
+  }
+  return { ipLimit, globalLimit };
+}
+
+function evalBypass(provided) {
+  const expected = process.env.EVAL_TOKEN;
+  if (!expected || !provided) return false;
+  const actualHash = createHash('sha256').update(String(provided)).digest();
+  const expectedHash = createHash('sha256').update(String(expected)).digest();
+  return timingSafeEqual(actualHash, expectedHash);
+}
 
 function header(req, name) {
   const value = req.headers[name];
@@ -33,18 +70,44 @@ function clientIp(req) {
   return ip || req.socket?.remoteAddress || 'unknown';
 }
 
-function allowShared(ip) {
-  const day = new Date().toISOString().slice(0, 10);
-  const key = ip + '|' + day;
-  const count = hits.get(key) || 0;
-  if (count >= DAILY_LIMIT) return false;
-  hits.set(key, count + 1);
-  if (hits.size > 4000) {
-    for (const stored of hits.keys()) {
-      if (!stored.endsWith('|' + day)) hits.delete(stored);
-    }
+async function sharedAllowance(ip) {
+  const limits = limiters();
+  if (!limits) {
+    return { ok: false, status: 503, error: 'The generator is unavailable.' };
   }
-  return true;
+  try {
+    const [ipResult, globalResult] = await Promise.all([
+      limits.ipLimit.limit(ip),
+      limits.globalLimit.limit('shared'),
+    ]);
+    if (!globalResult.success) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'The shared generator has reached its daily limit of 300. That resets at 00:00 UTC. Use your own key to skip it.',
+      };
+    }
+    if (!ipResult.success) {
+      return {
+        ok: false,
+        status: 429,
+        error: 'This address has used today’s 10 shared generations. That resets at 00:00 UTC. Use your own key to skip it.',
+      };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, status: 503, error: 'The generator is unavailable.' };
+  }
+}
+
+async function passesBotCheck(req) {
+  const verdict = await checkBotId({
+    advancedOptions: {
+      checkLevel: 'basic',
+      headers: req.headers,
+    },
+  });
+  return !verdict.isBot;
 }
 
 function readBody(req) {
@@ -156,11 +219,22 @@ export default async function handler(req, res) {
       res.status(400).json({ error: 'Keep the description to 500 characters.' });
       return;
     }
-    if (!userKey && !allowShared(clientIp(req))) {
-      res.status(429).json({
-        error: 'This address has used today’s 10 shared generations on this server instance. The count is not shared across every Vercel instance and it resets when the instance restarts. Use your own key to skip it.',
-      });
-      return;
+    const bypass = evalBypass(header(req, 'x-eval-token'));
+    if (!userKey && !bypass) {
+      try {
+        if (!await passesBotCheck(req)) {
+          res.status(403).json({ error: 'The generator could not confirm this browser. Reload the page and try again.' });
+          return;
+        }
+      } catch {
+        res.status(503).json({ error: 'The generator is unavailable.' });
+        return;
+      }
+      const allowance = await sharedAllowance(clientIp(req));
+      if (!allowance.ok) {
+        res.status(allowance.status).json({ error: allowance.error });
+        return;
+      }
     }
     const prompt = userPrompt(description, body.previous, body.error);
     const text = userKey

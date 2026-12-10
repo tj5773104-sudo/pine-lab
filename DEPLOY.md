@@ -17,7 +17,23 @@ Local calls need `vercel link` and `vercel env pull`, which writes a short-lived
 
 A visitor can turn on "Use my own key". The key and an optional https base URL (default `https://ai-gateway.vercel.sh/v1`, or `https://api.openai.com/v1` for an OpenAI key) stay in `localStorage` (`pinelab.userKey`, `pinelab.userBase`). The page sends the key only on that request, in the `x-user-key` header. The function does not write it anywhere and strips it from error text. Those requests skip the shared limit and use the visitor's account. OpenAI's host is called with model `gpt-5-mini`; any other base URL is called with `anthropic/claude-haiku-5.5`.
 
-The shared limit is 10 generations per IP per UTC day, counted in memory on one function instance. It is not shared across instances or regions, and a cold start resets it. Each automatic PineTS fix counts as one generation. Up to two fixes are attempted.
+Shared requests (no visitor key) are counted in Upstash Redis with `@upstash/ratelimit` fixed windows of one UTC day: 10 per IP and 300 for everyone together. Each automatic PineTS fix counts. The windows reset at 00:00 UTC because a one-day fixed window is aligned to the Unix epoch. If `UPSTASH_REDIS_REST_URL` or `UPSTASH_REDIS_REST_TOKEN` is missing, or Redis cannot be reached, the shared path returns “The generator is unavailable.” and does not call the model. The rate-limit client timeout is 0, so a slow Redis does not fail open. Own-key requests do not touch Redis.
+
+Vercel Firewall rate limits were not used. They are short sliding windows set in the dashboard, not a UTC-day counter, and they cannot keep a global daily total, fail closed inside this function, and still let own-key and eval requests through.
+
+Bot check on the shared path is Vercel BotID at the free Basic level (`checkLevel: 'basic'`), not Deep Analysis. The page loads `vendor/botid-client.mjs` (botid 1.5.15) only when the host is not localhost, because Vercel serves the challenge script. No BotID key is required. `checkBotId()` uses the project OIDC token, which Vercel supplies on the deployment. Own-key requests skip the bot check.
+
+`x-eval-token` skips both the bot check and the rate limits only when it matches the `EVAL_TOKEN` environment variable, compared by SHA-256 in constant time. If `EVAL_TOKEN` is unset, the header does nothing. Do not commit a token. `npm run eval -- <baseUrl>` sends that header from the `EVAL_TOKEN` in the shell, then runs each script through PineTS on `data/BTC_1h.json`.
+
+What to add on the Vercel project `pine-lab`:
+
+1. Storage or Marketplace → Upstash → Redis → create a database and connect it to this project. Accept the prompt that adds `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` to Production and Preview. The Upstash free database is enough.
+2. Confirm Settings → Security → OIDC is enabled (it is the default). Leave `AI_GATEWAY_API_KEY` unset. AI Gateway still needs credits for `anthropic/claude-haiku-5.5`.
+3. Nothing to click for BotID Basic. Do not enable Deep Analysis unless you want the paid check.
+4. Optional, for the eval script only: Settings → Environment Variables → add `EVAL_TOKEN` with a random secret you keep out of git. Then run `EVAL_TOKEN='that secret' npm run eval -- https://pine-lab-mu.vercel.app`.
+5. Redeploy so the function sees the Upstash variables.
+
+Until step 1 is done, the shared Write button returns “The generator is unavailable.” Own-key requests still work.
 
 ## Live URL
 

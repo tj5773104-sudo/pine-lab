@@ -67,7 +67,7 @@
           <label class="sr" for="own-base">API base URL</label>
           <input id="own-base" type="url" inputmode="url" autocomplete="off" placeholder="https://ai-gateway.vercel.sh/v1" value="https://ai-gateway.vercel.sh/v1">
         </div>
-        <p class="note">Generated scripts can be wrong. Read the code before you trust a signal. The shared generator allows about 10 tries per IP per day on each server instance, including automatic fixes. That count is not shared across every instance and it resets when the instance restarts. Your own key stays in this browser only and skips that limit.</p>
+        <p class="note">Generated scripts can be wrong. Read the code before you trust a signal. The shared generator allows 10 tries per IP per UTC day, and 300 shared tries in total per UTC day, including automatic fixes. Your own key stays in this browser only and skips both limits.</p>
         <p class="note" id="describe-status" role="status"></p>
       </div>
       <div class="tools">
@@ -398,6 +398,16 @@ alertcondition(ta.crossunder(score, -extreme), "Crowd panicking", "Crowd mood ju
 
 
 <script src="./vendor/lightweight-charts.standalone.production.js"></script>
+<script type="module">
+  const host = location.hostname;
+  if (host !== 'localhost' && host !== '127.0.0.1' && host !== '[::1]') {
+    globalThis.process = globalThis.process || { env: { NODE_ENV: 'production' } };
+    const { initBotId } = await import('./vendor/botid-client.mjs');
+    initBotId({
+      protect: [{ path: '/api/generate', method: 'POST', advancedOptions: { checkLevel: 'basic' } }],
+    });
+  }
+</script>
 <script type="module" src="./app.js"></script>
 </body>
 </html>
