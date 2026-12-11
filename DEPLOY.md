@@ -2,15 +2,42 @@
 
 Pine Lab is a static site. Publish the repository root. There is no build step and no bundler.
 
+## Describe an indicator
+
+`POST /api/generate` writes a Pine script with the Vercel AI SDK and AI Gateway. The model is `anthropic/claude-haiku-5.5` (about $0.10 / $0.50 per million input / output tokens). Output is capped at 1200 tokens. Descriptions are capped at 500 characters.
+
+On Vercel, the AI SDK authenticates with the project OIDC token. **No API key belongs in the repo, and none is required for the default path**, as long as `AI_GATEWAY_API_KEY` is not set on the project. A set key is used instead of OIDC, even if the key is wrong.
+
+The owner needs, on the Vercel project `pine-lab`:
+
+- AI Gateway enabled, with billing or credits that can pay for `anthropic/claude-haiku-5.5`.
+- `AI_GATEWAY_API_KEY` left unset, so OIDC is used.
+
+Local calls need `vercel link` and `vercel env pull`, which writes a short-lived `VERCEL_OIDC_TOKEN` into `.env.local`. That file is gitignored. This environment cannot call the gateway.
+
+A visitor can turn on "Use my own key". The key and an optional https base URL (default `https://ai-gateway.vercel.sh/v1`, or `https://api.openai.com/v1` for an OpenAI key) stay in `localStorage` (`pinelab.userKey`, `pinelab.userBase`). The page sends the key only on that request, in the `x-user-key` header. The function does not write it anywhere and strips it from error text. Those requests skip the shared limit and use the visitor's account. OpenAI's host is called with model `gpt-5-mini`; any other base URL is called with `anthropic/claude-haiku-5.5`.
+
+Shared requests (no visitor key) are counted in Upstash Redis with `@upstash/ratelimit` fixed windows of one UTC day: 10 per IP and 300 for everyone together. Each automatic PineTS fix counts. The windows reset at 00:00 UTC because a one-day fixed window is aligned to the Unix epoch. If `UPSTASH_REDIS_REST_URL` or `UPSTASH_REDIS_REST_TOKEN` is missing, or Redis cannot be reached, the shared path returns “The generator is unavailable.” and does not call the model. The rate-limit client timeout is 0, so a slow Redis does not fail open. Own-key requests do not touch Redis.
+
+Vercel Firewall rate limits were not used. They are short sliding windows set in the dashboard, not a UTC-day counter, and they cannot keep a global daily total, fail closed inside this function, and still let own-key and eval requests through.
+
+Bot check on the shared path is Vercel BotID at the free Basic level (`checkLevel: 'basic'`), not Deep Analysis. The page loads `vendor/botid-client.mjs` (botid 1.5.15) only when the host is not localhost, because Vercel serves the challenge script. No BotID key is required. `checkBotId()` uses the project OIDC token, which Vercel supplies on the deployment. Own-key requests skip the bot check.
+
+`x-eval-token` skips both the bot check and the rate limits only when it matches the `EVAL_TOKEN` environment variable, compared by SHA-256 in constant time. If `EVAL_TOKEN` is unset, the header does nothing. Do not commit a token. `npm run eval -- <baseUrl>` sends that header from the `EVAL_TOKEN` in the shell, then runs each script through PineTS on `data/BTC_1h.json`.
+
+What to add on the Vercel project `pine-lab`:
+
+1. Storage or Marketplace → Upstash → Redis → create a database and connect it to this project. Accept the prompt that adds `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` to Production and Preview. The Upstash free database is enough.
+2. Confirm Settings → Security → OIDC is enabled (it is the default). Leave `AI_GATEWAY_API_KEY` unset. AI Gateway still needs credits for `anthropic/claude-haiku-5.5`.
+3. Nothing to click for BotID Basic. Do not enable Deep Analysis unless you want the paid check.
+4. Optional, for the eval script only: Settings → Environment Variables → add `EVAL_TOKEN` with a random secret you keep out of git. Then run `EVAL_TOKEN='that secret' npm run eval -- https://pine-lab-mu.vercel.app`.
+5. Redeploy so the function sees the Upstash variables.
+
+Until step 1 is done, the shared Write button returns “The generator is unavailable.” Own-key requests still work.
+
 ## Live URL
 
-**Not deployed.** This environment has no Vercel token and no Cloudflare account, so nothing was published. The repo is ready for Vercel:
-
-1. Import `https://github.com/tj5773104-sudo/pine-lab` in the Vercel dashboard, or run `npx vercel` after `vercel login`.
-2. Framework preset: **Other**. `vercel.json` sets `"framework": null`.
-3. Build command: empty.
-4. Output directory: the repository root.
-5. Production branch: `main`, after this pull request is merged.
+The production site is https://pine-lab-mu.vercel.app (Vercel project `pine-lab`). Pushes to `main` deploy there. Framework preset is Other (`"framework": null` in `vercel.json`), there is no build command, and the output is the repository root. `/api/generate.js` is a Vercel Function beside the static files.
 
 `npx serve . -l 5173` is the local equivalent (`npm run serve`).
 
